@@ -15,7 +15,7 @@ interface SpotlightCardProps {
 export function SpotlightCard({
   children,
   className,
-  spotlightColor = "rgba(56, 189, 248, 0.12)",
+  spotlightColor = "rgba(181, 243, 109, 0.08)",
 }: SpotlightCardProps) {
   const cardRef = useRef<HTMLDivElement>(null);
   const [coords, setCoords] = useState({ x: 0, y: 0 });
@@ -34,7 +34,7 @@ export function SpotlightCard({
       onMouseEnter={() => setOpacity(1)}
       onMouseLeave={() => setOpacity(0)}
       className={cn(
-        "relative overflow-hidden rounded-lg border border-[#1F2532] bg-[#101319] p-5 transition-colors hover:border-[#2E3748]",
+        "relative overflow-hidden rounded-lg border border-z-border bg-z-surface p-5 transition-colors hover:border-z-border-strong",
         className
       )}
     >

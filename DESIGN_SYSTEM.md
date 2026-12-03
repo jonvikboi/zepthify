@@ -1,136 +1,106 @@
-# DESIGN_SYSTEM.md — Zepthify Optical Studio Design System
+# DESIGN_SYSTEM.md — Zepthify Monochromatic Creative Studio Design System
 
-## 1. Design Philosophy & Aesthetic Direction
+## 1. Design Philosophy & Creative Identity
 
-**Zepthify** embodies an **Optical Precision & Cinema Grading Studio** aesthetic—inspired by professional color/VFX instruments such as DaVinci Resolve, Foundry Nuke, Leica optical HUDs, and Linear.
+**Zepthify** establishes an original, cinematic, monochromatic creative software identity—combining the editorial poise of award-winning design studios with the restrained precision of optical cinema grading tools.
 
 ### Core Principles
-1. **The Canvas is Sovereign:** UI chrome recedes into low-reflectance obsidian surfaces so grayscale tonality and scientific depth colormaps are judged without chromatic bias (matching SMPTE dark-surround grading environments).
-2. **Tactile Instrument Feel:** Controls behave like calibrated optical instruments—detented sliders, double-click-to-reset knobs/scrubbers, crisp `1px` hairlines, and zero layout shift (`tabular-nums` everywhere).
-3. **Zero "AI Slop" Visuals:** Avoid neon purple-to-magenta SaaS gradients, floating sparkles, heavy glassmorphism blur over active viewports, or decorative 3D gimmicks. Accent color is used strictly for active focus, optical telemetry, and depth ramp indicators.
-4. **Strict Rendering Constraint:** All visual surfaces, histograms, comparison wipes, and interactive backgrounds use CSS, SVG, Motion, GSAP, and the **HTML5 2D Canvas API**—never Three.js or WebGL.
+1. **Monochromatic Restraint:** Near-black neutral obsidian (`#080809` -> `#111113` -> `#1B1B1F`) lets original photography, 16-bit grayscale depth gradients, and scientific colormaps command the viewport with zero chromatic distraction.
+2. **Surgical Accent Discipline:** Acid-lime optical focus (`#B5F36D`) is reserved strictly for primary actions (`Start Creating`, `Open Studio`), active focus/selection telemetry, and comparison wipe indicators—never diffused into glowing SaaS blobs.
+3. **Editorial Typography & Hairline Grids:** Architectural `1px` borders (`#2D2D33`), generous negative space, crisp typographic scale contrasts (`Space Grotesk` display vs. `Geist` interface vs. `JetBrains Mono` technical metadata), and strict `tabular-nums` alignment.
+4. **Zero Visual Clutter:** No heavy glassmorphism over imagery, no repetitive generic SaaS card grids, no custom cursor interference, and no continuous CPU-intensive background loops.
+5. **Strict Rendering Boundary:** All visuals, depth map LUTs, histograms, and interactive comparisons are built with HTML5 2D Canvas, CSS, SVG, Motion, GSAP, and Lenis—never Three.js or WebGL.
 
 ---
 
-## 2. Color System & Semantic Tokens
+## 2. Color System & Global CSS Tokens
 
-Dark mode is the canonical and default studio environment. Surfaces step upward in subtle luminance increments rather than relying on heavy drop shadows.
+Defined canonically in `frontend/src/app/globals.css` (`:root` + Tailwind v4 `@theme inline`):
 
-### Surface & Neutral Palette
+| Semantic Role | CSS Token | Tailwind Token | Hex | Usage |
+| :--- | :--- | :--- | :--- | :--- |
+| Background | `--z-bg` | `bg-z-bg` | `#080809` | Primary canvas & page background |
+| Surface | `--z-surface` | `bg-z-surface` | `#111113` | Structural panels, editorial cards, floating nav, footer |
+| Elevated Surface | `--z-elevated` | `bg-z-elevated` | `#1B1B1F` | Hover states, modals, active segmented controls, interactive handles |
+| Borders | `--z-border` | `border-z-border` | `#2D2D33` | Crisp `1px` architectural hairlines, dividers, input outlines |
+| Primary Text | `--z-text-primary` | `text-z-text-primary` | `#F4F4F5` | Headings, primary UI labels, high-contrast body text |
+| Secondary Text | `--z-text-secondary` | `text-z-text-secondary` | `#A1A1AA` | Supporting prose, metadata, muted controls |
+| Accent | `--z-accent` | `bg-z-accent` / `text-z-accent` | `#B5F36D` | Primary CTAs (`#080809` ink for WCAG AAA contrast), active indicators |
+| Accent Hover | `--z-accent-hover` | `hover:bg-z-accent-hover` | `#C7F88C` | Tactile hover lift on primary CTA buttons |
+| Error | `--z-error` | `text-z-error` | `#F87171` | Validation errors, OOM alerts, offline warnings |
 
-| Token | Hex | Usage |
-| :--- | :--- | :--- |
-| `--bg-void` | `#07080A` | Canvas surround / letterbox backdrop (neutral zero-cast black) |
-| `--bg-app` | `#0B0D11` | Primary studio shell background |
-| `--bg-panel` | `#101319` | Docked sidebars, inspector panels, timeline bar |
-| `--bg-elevated` | `#161A22` | Cards, dropdown menus, modals, active asset tiles |
-| `--bg-control` | `#1C212C` | Inputs, slider tracks, segmented controls |
-| `--border-subtle` | `#1F2532` | Standard `1px` panel dividers & section hairlines |
-| `--border-strong` | `#2E3748` | Hover borders, active tool outlines, resize handles |
-| `--text-primary` | `#F1F5F9` | Headings, active control values, primary labels |
-| `--text-secondary` | `#94A3B8` | Inspector property names, secondary metadata |
-| `--text-muted` | `#64748B` | Disabled states, subtle hints, shortcut badges |
-
-### Brand & Telemetry Accents
-
-| Token | Hex | Usage |
-| :--- | :--- | :--- |
-| `--accent-primary` | `#38BDF8` | Optical Cyan — primary active state, focus ring, split-wipe line |
-| `--accent-primary-muted` | `#0C4A6E` | Subtle selection tint / active badge background |
-| `--accent-precision` | `#F59E0B` | Calibrated Amber — GPU/VRAM active indicator, near-clip marker |
-| `--status-success` | `#10B981` | CUDA ready, job completed, lossless cache hit |
-| `--status-warning` | `#F59E0B` | High VRAM utilization (`> 80%`), CPU fallback warning |
-| `--status-danger` | `#EF4444` | Job failure, CUDA OOM, destructive delete action |
-
-### Scientific & Studio Depth Colormaps (LUTs)
-Zepthify ships deterministic 256-stop / 16-bit interpolated Lookup Tables identical across Frontend 2D Canvas and Backend OpenCV/NumPy export:
-1. **`grayscale`** — Linear perceptual luminance (`Near = White 1.0`, `Far = Black 0.0` by default; invertible)
-2. **`grayscale-inverted`** — (`Near = Black 0.0`, `Far = White 1.0`, Z-buffer convention)
-3. **`turbo`** — High-contrast rainbow perceptual ramp (excellent for fine surface relief)
-4. **`inferno`** — Black -> deep purple -> fiery orange -> bright yellow (classic Depth Anything showcase palette)
-5. **`magma`** — Black -> violet -> warm coral -> pale cream
-6. **`viridis`** — Colorblind-safe blue -> teal -> green -> yellow scientific standard
-7. **`plasma`** — Deep indigo -> magenta -> orange -> yellow
-8. **`spectral`** — Diverging cool-to-warm elevation ramp
+### Scientific & Studio Depth Colormaps (`frontend/src/lib/depth-luts.ts`)
+Deterministic 256-entry RGB Lookup Tables rendered on HTML5 2D Canvas (matching backend OpenCV/NumPy export math):
+- `grayscale` — Linear optical depth (`Near = #FFFFFF`, `Far = #000000`)
+- `grayscale-inverted` — Z-buffer convention (`Near = #000000`, `Far = #FFFFFF`)
+- `inferno` — Perceptually uniform black -> violet -> amber -> incandescent yellow
+- `turbo` — High-contrast spectral relief ramp for inspecting subtle geometry
+- `viridis` — Colorblind-safe blue -> teal -> green -> yellow scientific standard
+- `magma` — Deep obsidian -> plum -> coral -> warm parchment
 
 ---
 
 ## 3. Typography System
 
-- **UI Sans (`--font-sans`):** `Geist` (fallback `Inter`, `system-ui`) — crisp geometric legibility at compact studio sizes (`12px`–`14px`).
-- **Telemetry Mono (`--font-mono`):** `Geist Mono` (fallback `JetBrains Mono`, `Consolas`) with `font-variant-numeric: tabular-nums` enforced globally on numeric readouts.
+All three fonts are self-hosted via local npm packages so builds and runtime operate 100% offline with zero external Google Fonts network requests:
+
+| Role | Font Family | Package | CSS Variable | Usage |
+| :--- | :--- | :--- | :--- | :--- |
+| Display Headings | **Space Grotesk** | `@fontsource-variable/space-grotesk` | `--font-display` | Hero headline (`See beyond the surface.`), section headings, step numerals |
+| Interface Text | **Geist** | `geist` (`geist/font/sans`) | `--font-sans` | Navigation, buttons, body prose, FAQ copy, studio controls |
+| Technical Labels | **JetBrains Mono** | `@fontsource-variable/jetbrains-mono` | `--font-mono` | Section indices (`01 / COMPARE`), depth readouts (`Z 0.842`), VRAM & model specs (`tabular-nums`) |
 
 ### Type Scale
 
-| Role | Size / Line-Height | Weight | Tracking | Font |
-| :--- | :--- | :--- | :--- | :--- |
-| Hero / Landing Display | `40px / 46px` | `600` | `-0.03em` | Sans |
-| Page Title | `22px / 28px` | `600` | `-0.02em` | Sans |
-| Panel Header | `11px / 16px` | `600` | `+0.08em` (Uppercase) | Sans |
-| Body / Control Label | `13px / 18px` | `400–500` | `-0.005em` | Sans |
-| Compact Inspector Label | `12px / 16px` | `500` | `0` | Sans |
-| Telemetry / Pixel Value | `11.5px / 16px` | `500` | `0` (`tabular-nums`) | Mono |
+| Token / Role | Desktop | Mobile | Weight | Line Height | Tracking | Font |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| Hero Display | `clamp(3rem, 7.2vw, 6.25rem)` | `48px` | `600` | `0.96` | `-0.04em` | Space Grotesk |
+| Section Display | `clamp(2rem, 3.8vw, 3.25rem)` | `32px` | `500` | `1.04` | `-0.03em` | Space Grotesk |
+| Feature Title | `24px` | `20px` | `500` | `1.18` | `-0.02em` | Space Grotesk |
+| Lead Body | `18px` | `16px` | `400` | `1.6` | `-0.005em` | Geist |
+| Body / UI | `14px–15px` | `14px` | `400–500` | `1.55` | `0` | Geist |
+| Technical Label | `11px–12px` | `11px` | `500` | `1.4` | `+0.1em` (Uppercase) | JetBrains Mono |
 
 ---
 
-## 4. Studio Workspace Layout (`react-resizable-panels`)
+## 4. Reusable UI Component Foundation (`frontend/src/components/ui/`)
 
-The `/studio/[projectId]` route uses a locked `100dvh` (`h-dvh w-screen overflow-hidden select-none`) multi-pane layout:
-
-```text
-+-----------------------------------------------------------------------------------+
-| Top Command Bar (44px): Logo | Project Breadcrumb | View Mode | GPU/VRAM | Export |
-+------------------+---------------------------------------------+------------------+
-| Left Asset Rail  |       Center Interactive 2D Viewport        | Right Inspector  |
-| (18% / min 220px)|             (60% / flex-1)                  | (22% / min 280px)|
-|                  |                                             |                  |
-| - Upload Dropzone|  +---------------------------------------+  | [Inference Tab]  |
-| - Media List     |  |  Source RGB  <-- | -->  Depth LUT     |  | - DA3 Model      |
-| - Cached Badge   |  |               (Split Wipe)            |  | - Resolution     |
-| - Presets        |  +---------------------------------------+  | - Run Depth CTA  |
-|                  |                                             |                  |
-|                  |  Floating HUD: Zoom % | Fit | X,Y | Z=0.842 | [Adjust Tab]     |
-|                  +---------------------------------------------+ - Colormap Grid  |
-|                  | Bottom Timeline / Job Queue Drawer (Collapsible, 140px)       |
-|                  | - Video Scrubber & Trim Range | Active Job Progress & Logs    |
-+------------------+---------------------------------------------+------------------+
-| Bottom Telemetry Bar (24px): CUDA Ready (RTX 4050) | Model Resident | Cache Size  |
-+-----------------------------------------------------------------------------------+
-```
-
-### Viewport Interaction Modes
-1. **Depth Only:** Full-frame rendered grayscale or colorized depth map.
-2. **Split Wipe (Default when Depth Exists):** Draggable vertical/horizontal optical divider with `1px` `--accent-primary` line and grab handle comparing Source RGB (left) vs. Graded Depth (right).
-3. **Side-by-Side Sync:** Synchronized dual 2D canvases sharing identical pan/zoom matrices.
-4. **Difference / Confidence Overlay:** Visualizes `DA3-SMALL` / `DA3-BASE` confidence maps or edge gradients.
+| Component | File | Purpose |
+| :--- | :--- | :--- |
+| `Button` | `ui/button.tsx` | Primary (`#B5F36D`), Secondary (`#111113`), Outline (`#2D2D33`), and Ghost actions with keyboard focus rings |
+| `Badge` | `ui/badge.tsx` | Technical JetBrains Mono labels (`default`, `accent`, `outline`, `placeholder`, `error`) |
+| `Card` | `ui/card.tsx` | Monochromatic surface containers (`#111113` / `#1B1B1F`) with `1px` `#2D2D33` hairline borders |
+| `SectionHeader` | `ui/section-header.tsx` | Standardized editorial index (`01 / ...`), Space Grotesk heading, and Geist lead text |
+| `Accordion` | `ui/accordion.tsx` | Accessible keyboard-navigable disclosure list with smooth Motion height transitions |
+| `Dialog` | `ui/dialog.tsx` | Accessible Escape-closable modal sheet for Sign In and Local Studio Preview flows |
+| `Separator` | `ui/separator.tsx` | Architectural `1px` horizontal/vertical dividers (`#2D2D33`) |
+| `DepthCanvasImage` | `canvas/depth-canvas-image.tsx` | On-demand HTML5 2D Canvas renderer mapping grayscale depth plates through 256-stop LUTs (zero RAF loops) |
+| `DepthComparisonSlider` | `canvas/depth-comparison-slider.tsx` | Interactive Original-vs-Depth split comparator with pointer drag, click-to-scrub, and `ArrowLeft`/`ArrowRight` slider accessibility |
 
 ---
 
-## 5. Motion Choreography & Library Boundaries
+## 5. Motion & Interaction Choreography
 
-1. **Motion (`motion/react`):**
-   - Snappy, critically damped springs (`stiffness: 420, damping: 34, mass: 0.8`) for segmented tab indicators, collapsible inspector accordions, modal/drawer entrances, and toast notifications.
-   - Respect `prefers-reduced-motion` across all non-essential transitions.
-2. **GSAP (`gsap` + `@gsap/react`):**
-   - Precision timeline choreography for landing/hero optical depth reveal, smooth "Fit to Screen" / "100% Pixel" viewport camera tweens, and automated before/after comparison sweep previews.
-3. **Lenis (`lenis/react`):**
-   - Enabled **only** on scrollable document routes (`/`, `/projects`, `/settings`).
-   - **Never mounted** on `/studio/[projectId]` so mouse wheel and trackpad pinch gestures drive zero-latency 2D Canvas cursor-centered zooming.
-4. **React Bits (`-TS-TW` Non-WebGL Subset Only):**
-   - Permitted: Pure TypeScript + Tailwind + CSS/Motion/GSAP primitives (`SpotlightCard`, `BlurText`, `DecryptedText` for numeric/status reveals, `StarBorder`, `AnimatedContent`).
-   - Prohibited: Any background or shader component importing `three`, `ogl`, or WebGL contexts.
+- **GSAP + ScrollTrigger (`gsap`, `@gsap/react`):**
+  - Orchestrates initial hero line-mask entrance, selective scroll-driven section reveals, gallery image clip-path masks, and subtle GPU-composited vertical parallax (`yPercent` only).
+  - Synced to Lenis scroll ticks via `ScrollTrigger.update()`.
+  - Wrapped in `gsap.matchMedia()` so animations execute **only** under `(prefers-reduced-motion: no-preference)`.
+- **Lenis (`lenis/react`):**
+  - Enabled on public/scrollable routes (`/`) for smooth inertial scrolling; automatically disabled on `/studio/*` routes and whenever `prefers-reduced-motion: reduce` is active.
+- **Motion (`motion/react`):**
+  - Global `<MotionConfig reducedMotion="user">` in `AppProviders`.
+  - Powers floating navbar transitions, interactive feature/gallery state indicators (`layoutId`), FAQ accordion disclosures, and modal entrances.
 
 ---
 
-## 6. Core Component Ergonomics & Accessibility
+## 6. Demo Media Inventory & Post-AI Replacement Register
 
-- **Precision Scrub Sliders:** Every adjustment slider (`Near Clip`, `Far Clip`, `Gamma`, `Contrast`, `Brightness`, `Edge Sharpness`) displays its label on the left, live `tabular-nums` editable readout on the right, supports `Shift + Drag` for `0.1x` fine adjustment, and `Double-Click` to reset to canonical default (`0` or `1.00`).
-- **Keyboard Shortcuts:**
-  - `Space + Drag` / Middle-Mouse: Pan viewport
-  - `Ctrl/Cmd + 0`: Fit media to viewport | `Ctrl/Cmd + 1`: 1:1 100% pixel zoom
-  - `\`: Hold to peek original source RGB
-  - `I`: Toggle depth inversion
-  - `G` / `C`: Quick-toggle Grayscale vs. active Color LUT
-  - `Left` / `Right` (`[` / `]`): Step video backward/forward 1 frame
-  - `Ctrl/Cmd + Z` / `Ctrl/Cmd + Shift + Z`: Undo / Redo non-destructive adjustment state
-- **Contrast & Focus:** Maintain WCAG AA contrast (`>= 4.5:1`) for all primary text and controls, with visible `2px` `--accent-primary` keyboard focus rings.
+Per Phase 2 scope (no Depth Anything 3 checkpoints downloaded yet), the landing page pairs original local demo photography with **clearly labeled simulated grayscale depth map placeholders** (colorized live in-browser via HTML5 2D Canvas LUTs).
+
+> **Action Required After Phase 2/3 AI Inference Integration:** Replace the placeholder depth maps listed below with real 16-bit/8-bit grayscale outputs generated locally by `depth-anything/DA3MONO-LARGE` or `depth-anything/DA3-BASE`, and remove the `PLACEHOLDER DEPTH` badge flag in `frontend/src/lib/demo-media.ts`.
+
+| Scene ID | Source Plate (Keep) | Placeholder Depth Map (Replace Post-AI) | Recommended DA3 Model |
+| :--- | :--- | :--- | :--- |
+| `corridor` | `frontend/public/demo/hero-corridor.jpg` | `frontend/public/demo/hero-corridor-depth.jpg` | `depth-anything/DA3MONO-LARGE` (`1008px`) |
+| `sculpture` | `frontend/public/demo/gallery-sculpture.jpg` | `frontend/public/demo/gallery-sculpture-depth.jpg` | `depth-anything/DA3MONO-LARGE` (`1008px`) |
+| `street` | `frontend/public/demo/gallery-street.jpg` | `frontend/public/demo/gallery-street-depth.jpg` | `depth-anything/DA3-BASE` (`756px`) |

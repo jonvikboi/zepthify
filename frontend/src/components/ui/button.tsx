@@ -4,23 +4,30 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
 
 const buttonVariants = cva(
-  "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 disabled:pointer-events-none disabled:opacity-50",
+  "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-z-accent focus-visible:ring-offset-2 focus-visible:ring-offset-z-bg disabled:pointer-events-none disabled:opacity-50 cursor-pointer",
   {
     variants: {
       variant: {
-        default: "bg-sky-500 text-slate-950 hover:bg-sky-400",
+        primary:
+          "bg-z-accent text-z-accent-ink hover:bg-z-accent-hover font-medium",
         secondary:
-          "border border-[#2E3748] bg-[#161A22] text-slate-100 hover:bg-[#1C212C]",
-        ghost: "text-slate-300 hover:bg-[#161A22] hover:text-slate-100",
+          "border border-z-border bg-z-surface text-z-text-primary hover:bg-z-elevated hover:border-z-border-strong",
+        outline:
+          "border border-z-border bg-transparent text-z-text-primary hover:bg-z-surface hover:border-z-border-strong",
+        ghost:
+          "bg-transparent text-z-text-secondary hover:bg-z-surface hover:text-z-text-primary",
+        destructive:
+          "border border-z-error/40 bg-z-error/10 text-z-error hover:bg-z-error/20",
       },
       size: {
-        default: "h-8 px-3 py-1.5",
-        sm: "h-7 rounded px-2.5 text-[11px]",
-        lg: "h-9 px-4 text-sm",
+        sm: "h-8 rounded px-3 text-xs",
+        default: "h-10 px-4 py-2 text-sm",
+        lg: "h-12 px-6 text-sm tracking-tight",
+        icon: "h-9 w-9",
       },
     },
     defaultVariants: {
-      variant: "default",
+      variant: "primary",
       size: "default",
     },
   }
@@ -47,3 +54,5 @@ export function Button({
     />
   );
 }
+
+export { buttonVariants };
