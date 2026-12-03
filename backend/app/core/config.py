@@ -1,0 +1,90 @@
+"""Core configuration loaded from environment variables and backend/.env."""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+BACKEND_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_STORAGE_ROOT = (BACKEND_ROOT.parent / "storage").resolve()
+
+
+class Settings(BaseSettings):
+    """Typed application settings for Zepthify backend."""
+
+    model_config = SettingsConfigDict(
+        env_file=str(BACKEND_ROOT / ".env"),
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    # Application
+    app_name: str = "Zepthify API"
+    app_env: str = "development"
+    app_version: str = "0.1.0"
+    debug: bool = True
+    api_v1_prefix: str = "/api/v1"
+
+    # Server & CORS
+    host: str = "127.0.0.1"
+    port: int = 8000
+    cors_origins: list[str] = Field(
+        default_factory=lambda: ["http://localhost:3000", "http://127.0.0.1:3000"]
+    )
+
+    # Security
+    secret_key: str = "change-me-in-local-env-zepthify-dev-secret-key-min-32-chars"
+    access_token_expire_minutes: int = 10080
+
+    # Database
+    database_url: str = f"sqlite:///{(DEFAULT_STORAGE_ROOT / 'db' / 'zepthify.db').as_posix()}"
+
+    # Storage paths
+    storage_root: Path = DEFAULT_STORAGE_ROOT
+    uploads_dir: Path = DEFAULT_STORAGE_ROOT / "uploads"
+    thumbnails_dir: Path = DEFAULT_STORAGE_ROOT / "thumbnails"
+    depth_cache_dir: Path = DEFAULT_STORAGE_ROOT / "cache" / "depth"
+    exports_dir: Path = DEFAULT_STORAGE_ROOT / "exports"
+    models_cache_dir: Path = DEFAULT_STORAGE_ROOT / "models"
+    temp_dir: Path = DEFAULT_STORAGE_ROOT / "temp"
+
+    # AI Inference (RTX 4050 6 GB VRAM budget)
+    device: str = "cuda"
+    allow_cpu_fallback: bool = True
+    default_da3_model: str = "depth-anything/DA3-SMALL"
+    allowed_da3_models: list[str] = Field(
+        default_factory=lambda: [
+            "depth-anything/DA3-SMALL",
+            "depth-anything/DA3-BASE",
+            "depth-anything/DA3MONO-LARGE",
+        ]
+    )
+    single_resident_model: bool = True
+    default_process_resolution: int = 504
+    max_process_resolution_6gb: int = 1008
+    video_chunk_size_small: int = 8
+    video_chunk_size_base: int = 6
+    video_chunk_size_mono_large: int = 2
+    video_chunk_overlap: int = 2
+
+    # Media & FFmpeg
+    ffmpeg_binary: str = ""
+    max_image_upload_mb: int = 50
+    max_video_upload_mb: int = 500
+    max_video_duration_seconds: int = 120
+
+    def resolve_path(self, path_value: Path) -> Path:
+        """Resolve relative storage paths against BACKEND_ROOT."""
+        if path_value.is_absolute():
+            return path_value.resolve()
+        return (BACKEND_ROOT / path_value).resolve()
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return cached singleton settings instance."""
+    return Settings()

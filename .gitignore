@@ -1,0 +1,117 @@
+# =============================================================================
+# Zepthify Monorepo .gitignore
+# Excludes environments, AI checkpoints, databases, media, caches & build output
+# =============================================================================
+
+# --- Environment Variables & Secrets ---
+.env
+.env.*
+!.env.example
+frontend/.env
+frontend/.env.*
+!frontend/.env.example
+backend/.env
+backend/.env.*
+!backend/.env.example
+
+# --- Local Toolchain & Python Virtual Environments ---
+.tools/
+.venv/
+venv/
+env/
+backend/.venv/
+backend/venv/
+backend/vendor/
+
+# --- Python Bytecode, Caches & Test Artifacts ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.pyd
+.Python
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+dist/
+build/
+
+# --- AI Model Checkpoints & Weights (Never Commit) ---
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.onnx
+*.bin
+*.gguf
+huggingface/
+/models/
+
+# --- SQLite Databases & Journals ---
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# --- Local Storage: Media, Depth Caches, Temp & Exports ---
+storage/db/*
+!storage/db/.gitkeep
+storage/uploads/*
+!storage/uploads/.gitkeep
+storage/thumbnails/*
+!storage/thumbnails/.gitkeep
+storage/cache/*
+!storage/cache/.gitkeep
+!storage/cache/depth/
+storage/cache/depth/*
+!storage/cache/depth/.gitkeep
+storage/exports/*
+!storage/exports/.gitkeep
+storage/models/*
+!storage/models/.gitkeep
+storage/temp/*
+!storage/temp/.gitkeep
+
+# --- Uploaded / Generated Media Safeguards ---
+*.mp4
+*.mov
+*.avi
+*.mkv
+*.webm
+*.npz
+*.npy
+*.exr
+*.tiff
+*.tif
+
+# --- Node.js / Next.js Frontend ---
+node_modules/
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+frontend/build/
+frontend/.turbo/
+*.tsbuildinfo
+next-env.d.ts
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# --- OS & Editor Files ---
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*.swo
+*~
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.example.json
+.idea/
+*.log

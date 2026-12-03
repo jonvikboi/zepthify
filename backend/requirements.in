@@ -1,0 +1,50 @@
+# =============================================================================
+# Zepthify Backend Direct Requirements Input (Python 3.11 + CUDA)
+# Resolved & pinned via uv pip compile against PyPI + PyTorch CUDA wheel index
+# Excludes Gaussian splatting (gsplat), open3d, e3nn, and gradio
+# =============================================================================
+
+# --- Web API, Validation & Auth ---
+fastapi>=0.115.0,<1.0.0
+uvicorn[standard]>=0.32.0,<1.0.0
+pydantic>=2.10.0,<3.0.0
+pydantic-settings>=2.6.0,<3.0.0
+python-multipart>=0.0.18,<1.0.0
+PyJWT>=2.10.0,<3.0.0
+pwdlib[argon2]>=0.2.1,<1.0.0
+
+# --- Database & Migrations (SQLite) ---
+SQLAlchemy>=2.0.36,<2.1.0
+alembic>=1.14.0,<2.0.0
+
+# --- PyTorch + CUDA (Native F.scaled_dot_product_attention on Ada Lovelace SM89) ---
+# Note: DA3-SMALL (vits), DA3-BASE (vitb), and DA3MONO-LARGE (vitl) use PyTorch's
+# built-in CUDA scaled_dot_product_attention; xformers is omitted to avoid the
+# mslk==0.0.0 Windows wheel conflict while preserving full GPU inference speed.
+torch>=2.6.0
+torchvision>=0.21.0
+
+# --- Depth Anything 3 Core & Vision Processing ---
+numpy>=1.26.4,<2.0.0
+opencv-python>=4.10.0,<4.12.0
+Pillow>=10.4.0,<12.0.0
+pillow-heif>=0.18.0
+einops>=0.8.0
+huggingface-hub>=0.26.0,<2.0.0
+safetensors>=0.4.5
+omegaconf>=2.3.0
+addict>=2.4.0
+imageio>=2.36.0
+imageio-ffmpeg>=0.5.1
+matplotlib>=3.9.0,<4.0.0
+moviepy==1.0.3
+plyfile>=1.1
+trimesh>=4.5.0
+pycolmap>=3.10.0
+evo>=1.30.0
+typer>=0.12.0
+requests>=2.32.0
+
+# --- Testing ---
+pytest>=8.3.0,<9.0.0
+httpx>=0.28.0,<1.0.0
