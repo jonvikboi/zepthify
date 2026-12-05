@@ -1,42 +1,49 @@
 # PROGRESS.md — Zepthify Engineering Progress Ledger
 
-## Current Status: Phase 4 (Professional Studio Editor Interface) Completed & Verified
+## Current Status: Phase 5 (Real Depth Anything 3 CUDA Inference & Image Processing) Completed & Verified
 
 ---
 
-## Phase 4 — Full-Viewport Resizable Studio Editor (`/editor/[projectId]`)
+## Phase 5 — Real Depth Anything 3 Inference, Post-Processing, Caching, Exports & GPU Benchmarking
 
 ### 1. Completed Deliverables
-- [x] **Backend Real Media Upload, Streaming, Depth Import & Editor Settings Persistence (`backend/app/processing/image/media_io.py`, `backend/app/projects/service.py`, `backend/app/api/v1/projects.py`):**
-  - Alembic migration `c396900047ca_add_editor_smoothing_and_presets` added `gaussian_smoothing`, `percentile_norm`, `preferred_device`, and `presets_json` to `editor_settings`.
-  - `POST /api/v1/projects/{id}/media` (`replace=true` supported): Magic-byte validation, Pillow EXIF-aware image probing & thumbnail generation, OpenCV video metadata probing (`width`, `height`, `fps`, `frame_count`, `duration_seconds`) & poster-frame extraction into `storage/uploads/` and `storage/thumbnails/`.
-  - `GET /api/v1/media/{id}/source` & `/thumbnail` with HTTP `Range` support and strict `owner_id == current_user.id` enforcement (`403` cross-user isolation).
-  - `POST /api/v1/projects/{id}/depth-results/import` & `GET /api/v1/depth-results/{id}/preview` for importing real external depth maps.
-  - `PUT /api/v1/projects/{id}/settings` persisting all non-destructive adjustments, AI config, and saved user presets to SQLite.
-- [x] **Real-Time HTML5 2D Canvas Depth Grading & Zustand Undo/Redo Store (`frontend/src/lib/depth-luts.ts`, `frontend/src/stores/editor-store.ts`):**
-  - Added full scientific colormaps: **Grayscale** (default), **Inferno**, **Magma**, **Plasma**, **Viridis**, **Turbo**, and **Coolwarm**, plus CSS gradient previews.
-  - Real-time 2D Canvas transfer pipeline (`renderGradedDepthToCanvas`): percentile normalization (`[p1, p99]`), Gaussian smoothing, edge-preserving smoothing, near/far clipping, inversion, gamma, contrast, brightness, and LUT remap.
-  - Zustand store with 60-step **Undo/Redo** history, individual & reset-all adjustments, saved presets, viewport zoom/pan/fit/split/checkerboard state, and video transport/trim state.
-- [x] **5-Region Full-Viewport Resizable Studio Workspace (`frontend/src/app/editor/[projectId]/page.tsx`, `frontend/src/components/editor/`):**
-  - **1. Top Bar (`editor-top-bar.tsx`):** Back to Projects, inline editable project name, File & Edit dropdown menus, Autosave indicator (`Saved`/`Saving`/`Unsaved`/`Error`), Undo/Redo, Keyboard Shortcuts reference button, prominent Export button, and responsive mobile drawer toggles.
-  - **2. Left Media Panel (`editor-left-panel.tsx`):** Media / Presets / History tabs, Import & Replace Source actions, thumbnail & dimensions/FPS/duration metadata, existing depth result list, Import Depth Map, explicitly labeled opt-in **Dev Fixture Depth** toggle (never misrepresented as AI output), saved presets, and processing history.
-  - **3. Central Viewport (`editor-viewport.tsx`):** Empty-state `react-dropzone` upload, Original / Depth / Side-by-Side / draggable Split comparison views, Zoom In/Out & wheel zoom, drag-to-pan, Fit to Screen (`F`), 1:1 actual-size pixel preview, Checkerboard toggle, and Fullscreen mode.
-  - **4. Right Inspector (`editor-right-inspector.tsx`):** Collapsible **AI Processing** (`DA3-Small`, `DA3-Base`, `DA3Mono-Large`, resolution `378–1008px`, CUDA/CPU device selector, clearly disabled `Generate Depth` + Cancel slot awaiting Phase 5), **Depth Adjustment** (Brightness, Contrast, Gamma, Near/Far clip, Invert, Percentile norm, Gaussian smoothing, Edge-preserving smoothing, per-control resets & Reset All), and **Appearance** (7 palettes, gradient preview, save/apply/delete presets).
-  - **5. Bottom Region (`editor-bottom-bar.tsx`):** Image telemetry bar (dimensions, zoom, selected model, status) for image projects; full Video playback & timeline deck (Play/Pause, timecode/duration, filmstrip thumbnail timeline, seekable playhead, `V1 Original` & `D1 Depth` tracks, trim In/Out handles, frame stepping, playback speed `0.25x–2x`) for video projects.
-  - **Layout, Motion & Shortcuts (`editor-workspace.tsx`, `editor-dialogs.tsx`):** Built with `react-resizable-panels` v4 (`Group`, `Panel`, `Separator`), zero Lenis/scroll-GSAP inside editor, mobile slide-over drawers, debounced autosave, and input-guarded keyboard shortcuts (`Ctrl+O`, `Ctrl+S`, `Ctrl+Z`, `Ctrl+Shift+Z`, `Ctrl+E`, `Space`, Arrow keys, `F`, `Escape`).
+- [x] **Single-Resident Depth Anything 3 Model Manager (`backend/app/inference/registry.py`, `backend/app/inference/manager.py`):**
+  - Supports `depth-anything/DA3-SMALL`, `depth-anything/DA3-BASE` (**default image model**), and `depth-anything/DA3MONO-LARGE` with lazy checkpoint caching in `storage/models/` (`HF_HOME`) and offline `local_files_only=True` fallback.
+  - Enforces strict 6 GB RTX 4050 constraints: `batch_size = 1`, `max_gpu_concurrency = 1` (`threading.Lock`), `torch.inference_mode()`, `torch.bfloat16`/`float16` CUDA autocast, `infer_gs=False`, and single-resident GPU model switching (`model.to("cpu")`, clear references, `gc.collect()`, `torch.cuda.empty_cache()`, `torch.cuda.ipc_collect()`).
+  - Graceful `CUDA_UNAVAILABLE` and `VRAM_EXHAUSTED` handling returning structured `suggested_retry` (`requires_user_consent: true`) without silently changing user settings.
+- [x] **12-Step Image Depth Pipeline & Prediction Cache (`backend/app/processing/image/pipeline.py`):**
+  - Format/magic-byte, file-size, and decoded-dimension validation -> EXIF orientation (`ImageOps.exif_transpose`) -> RGB `uint8` input -> DA3 inference -> 2D array validation & non-finite (`NaN`/`±Inf`) sanitization.
+  - Preserves untouched raw prediction (`Z > 0`, smaller = near, larger = far) separately as `float32` NumPy `.npy` (`*_raw.npy` + optional `*_aux.npz` for `sky`/`conf`).
+  - Converts `Z` to near-white (`1.0` / `255` / `65535`) and far-black (`0.0` / `0`) proximity (`1.0 / max(Z, 1e-6)` with `sky` mask handling), upsamples aspect-ratio-preserved to exact original `(W_orig, H_orig)`, and caches 16-bit base proximity PNG (`*_norm16.png`), robust percentile 8-bit grayscale preview (`*_gray8.png`), and optional colorized preview (`*_color.png`).
+  - Deterministic `SHA-256` prediction cache (`cache_signature`) keyed by `(source_sha256, model_id, process_res, device_type, percentile_bounds)` so visual/colormap edits never rerun AI inference.
+- [x] **Shared Post-Processing Pipeline & Full-Resolution Exporter (`backend/app/processing/image/luts.py`, `backend/app/exports/image_exporter.py`, `frontend/src/lib/depth-luts.ts`):**
+  - Documented 7-step shared adjustment order across browser 2D Canvas and backend OpenCV/NumPy export: Percentile normalization -> Separable Gaussian smoothing -> Edge-preserving bilateral filtering -> Near/Far clipping -> Gamma -> Contrast & Brightness -> Inversion & 256-stop LUT (`Grayscale`, `Inferno`, `Magma`, `Plasma`, `Viridis`, `Turbo`, `Coolwarm`).
+  - Full-resolution deterministic exports (`png_16bit`, `png_8bit`, `tiff_16bit`, `depth_only` & `side_by_side`) rendered at exact original image dimensions `(W_orig, H_orig)`.
+- [x] **Background Worker, SSE Stage Progress & Studio Editor Integration (`backend/app/jobs/manager.py`, `backend/app/api/v1/inference.py`, `frontend/src/components/editor/`):**
+  - Alembic migration `d91f48e2a105_phase5_depth_cache_and_job_fields` applied cleanly.
+  - Bounded single-worker queue (`JobManager`), startup recovery of orphaned jobs, cooperative cancellation (`POST /api/v1/jobs/{id}/cancel`), and non-blocking SSE real stage streaming (`GET /api/v1/jobs/{id}/events` with `progress_mode: "indeterminate"` — zero invented percentages).
+  - Live `Generate Depth` button, Cancel button, stage progress bar, consent-required `InferenceRetryDialog`, live 2D Canvas depth auto-loading, working `ExportDialog` (`Render & Download`), and `/projects` Exports download buttons.
+- [x] **Executed RTX 4050 GPU Benchmarks (`scripts/benchmark_gpu.py`, `docs/benchmarks/gpu_benchmark_latest.json`, `docs/VRAM_AND_PIPELINE_GUIDE.md`):**
+  - Executed real measurements on NVIDIA GeForce RTX 4050 Laptop GPU (`6140 MiB` VRAM, `bfloat16`) across `DA3-Small`, `DA3-Base`, and `DA3Mono-Large` (`504px`–`1008px`) on landscape (`1376×768`) and portrait (`900×1200`) plates:
+    - `DA3-Small @ 504px`: `56–97 ms` landscape / `54–108 ms` portrait, `257 MiB` peak allocated, `360 MiB` peak reserved (`4688 MiB` free).
+    - `DA3-Base @ 504px` (default): `111–116 ms` landscape / `109–148 ms` portrait, `749 MiB` peak allocated, `1004 MiB` peak reserved (`4044 MiB` free).
+    - `DA3Mono-Large @ 504px`: `83–101 ms` landscape / `108–140 ms` portrait, `1581 MiB` peak allocated, `1942 MiB` peak reserved (`3106 MiB` free).
+  - Verified deterministic VRAM reclamation (`5026 MiB` free restored after every model switch).
 
-### 2. Executed Verification Commands & Results
-1. `.\.venv\Scripts\alembic.exe revision --autogenerate -m "add_editor_smoothing_and_presets"` & `alembic upgrade head` -> **PASS (`Exit Code 0`)**.
-2. `.\backend\.venv\Scripts\python.exe -m pytest backend/tests/test_health.py backend/tests/test_auth_and_projects.py backend/tests/test_editor_media_and_settings.py` -> **PASS (`4 passed in 10.42s`)**: Verified real PNG upload, thumbnailing, source replacement, magic-byte `415` rejection, cross-user `403` isolation on media/depth/settings, external depth import, and `EditorSettings` + presets persistence.
-3. `pnpm --dir frontend run typecheck; pnpm --dir frontend run lint; pnpm --dir frontend run build` -> **PASS (`Exit Code 0`)**: 0 TypeScript errors, 0 ESLint errors/warnings, Next.js 16.5.0 production build succeeded (`8/8` routes including `/editor/[projectId]`).
+### 2. Executed Verification Commands & Outcomes
+1. `Set-Location backend; .\.venv\Scripts\alembic.exe upgrade head` -> **PASS (`c396900047ca -> d91f48e2a105`)**.
+2. `Set-Location backend; .\.venv\Scripts\python.exe -m pytest -p no:cacheprovider` -> **PASS (`13 passed in 5.40s`)**: Verified non-finite sanitization, near-white/far-black `1/Z` normalization, `sky` mask handling, shared LUT parity, cache hits without GPU re-execution, OOM consent retry payload without silent mutation, cooperative running-job cancellation, startup orphan recovery, 16-bit PNG/TIFF/Side-by-Side export dimensions, and cross-user `403` isolation.
+3. `.\backend\.venv\Scripts\python.exe scripts\benchmark_gpu.py --resolutions 504 644 756 896 1008` -> **PASS (`Exit Code 0`)**: Measured all 14 supported `(model, resolution)` combinations on RTX 4050 (`docs/benchmarks/gpu_benchmark_latest.json`).
+4. Live end-to-end CUDA verification (`verify_live_cuda_e2e.py` against real `DA3-BASE` on RTX 4050 + SSE + SQLite + 16-bit export) -> **PASS**: Streamed real stages `['validating_input', 'loading_model', 'running_inference', 'postprocessing', 'completed']`, `693 MiB` peak VRAM, `78 ms` second-run cache hit, and full `1376×768` `[0, 65535]` 16-bit PNG + `2752×768` Side-by-Side PNG export.
+5. `pnpm --dir frontend run typecheck; pnpm --dir frontend run lint; pnpm --dir frontend run build` -> **PASS (`Exit Code 0`)**: 0 TypeScript errors, 0 ESLint warnings/errors, all `8/8` Next.js 16.5.0 routes compiled cleanly.
+
+### 3. Remaining Scope for Next Phase (Phase 6)
+- Sliding-window chunked video depth inference (`DA3-SMALL` / `DA3-BASE` / `DA3MONO-LARGE`), inter-chunk scale-and-shift temporal stabilization, and FFmpeg H.264/H.265/PNG-sequence video export muxing.
 
 ---
 
-## Phase 3 — Authentication, SQLite Database Schema & Projects Workspace Dashboard
-- [x] Completed & pushed (`e57346a`): 8 SQLAlchemy 2.0 entities + initial Alembic migration (`be7ad8b864cd`), Argon2id auth + server-managed HttpOnly sessions + Origin/CSRF protection, `/login` & `/register` split-screen pages, and `/projects` dashboard.
-
-## Phase 2 — Monochromatic Design System, Reusable UI Foundation & Public Landing Page
-- [x] Completed & pushed (`4786e77`): `#080809`/`#B5F36D` tokens, self-hosted `Space Grotesk` / `Geist` / `JetBrains Mono`, reusable UI primitives, HTML5 2D Canvas LUT comparator, and 11-section landing page.
-
-## Phase 0 — Monorepo Foundation, Governance, Dependencies & Startup Verification
-- [x] Completed & pushed (`bd1de27`): Monorepo layout, Python `3.11.15` venv, pinned `torch==2.11.0+cu128`, editable `ByteDance-Seed/Depth-Anything-3`, FastAPI `/api/v1/health`, and PowerShell workflow scripts.
+## Prior Completed Phases
+- **Phase 4 (`87882ca`):** 5-region resizable Studio Editor (`/editor/[projectId]`), real media upload/streaming, external depth import, 2D Canvas LUTs, Zustand undo/redo, and `EditorSettings` persistence.
+- **Phase 3 (`e57346a`):** 8 SQLAlchemy 2.0 entities, Argon2id auth + HttpOnly sessions + Origin/CSRF protection, `/login`, `/register`, and `/projects`.
+- **Phase 2 (`4786e77`):** `#080809`/`#B5F36D` design system, self-hosted typography, and 11-section landing page.
+- **Phase 0 (`bd1de27`):** Monorepo foundation, Python `3.11.15` venv, `torch==2.11.0+cu128`, editable `ByteDance-Seed/Depth-Anything-3`, and PowerShell scripts.

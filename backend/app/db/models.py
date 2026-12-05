@@ -183,7 +183,13 @@ class DepthResult(Base):
     )
     raw_cache_key: Mapped[str] = mapped_column(String(512), nullable=False)
     preview_16bit_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    preview_8bit_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    color_preview_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
     confidence_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    cache_signature: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
+    device_type: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    width: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    height: Mapped[int | None] = mapped_column(Integer, nullable=True)
     min_depth: Mapped[float | None] = mapped_column(Float, nullable=True)
     max_depth: Mapped[float | None] = mapped_column(Float, nullable=True)
     inference_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -216,7 +222,7 @@ class EditorSettings(Base):
         String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
     )
     selected_model_id: Mapped[str] = mapped_column(
-        String(128), default="depth-anything/DA3-SMALL", nullable=False
+        String(128), default="depth-anything/DA3-BASE", nullable=False
     )
     process_res: Mapped[int] = mapped_column(Integer, default=504, nullable=False)
     colormap: Mapped[str] = mapped_column(String(32), default="grayscale", nullable=False)
@@ -268,6 +274,8 @@ class ProcessingJob(Base):
     error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     params_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    result_depth_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    suggestion_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(

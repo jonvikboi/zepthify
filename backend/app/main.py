@@ -12,18 +12,24 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.errors import register_exception_handlers
 from app.api.router import api_v1_router
 from app.core.config import get_settings
+from app.jobs.manager import get_job_manager
 from app.storage.manager import StorageManager
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    """Initialize required local storage directories and HF cache path on startup."""
+    """Initialize required local storage directories, HF cache path, and GPU worker."""
     settings = get_settings()
     storage = StorageManager(settings)
     storage.ensure_directories()
     os.environ.setdefault("HF_HOME", str(storage.models_cache_dir))
     os.environ.setdefault("MPLCONFIGDIR", str(storage.temp_dir / "matplotlib"))
-    yield
+    job_mgr = get_job_manager()
+    job_mgr.start()
+    try:
+        yield
+    finally:
+        job_mgr.stop(timeout=2.0)
 
 
 def create_app() -> FastAPI:

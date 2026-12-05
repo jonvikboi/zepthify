@@ -152,9 +152,35 @@ class DepthResultRead(BaseModel):
     model_id: str
     process_res: int
     normalization_mode: str
-    inference_ms: int | None
-    vram_peak_mb: int | None
+    device_type: str | None = None
+    width: int | None = None
+    height: int | None = None
+    min_depth: float | None = None
+    max_depth: float | None = None
+    inference_ms: int | None = None
+    vram_peak_mb: int | None = None
+    has_color_preview: bool = False
     created_at: datetime
+
+    @classmethod
+    def from_orm_row(cls, row: Any) -> DepthResultRead:
+        return cls(
+            id=row.id,
+            project_id=row.project_id,
+            media_asset_id=row.media_asset_id,
+            model_id=row.model_id,
+            process_res=row.process_res,
+            normalization_mode=row.normalization_mode,
+            device_type=getattr(row, "device_type", None),
+            width=getattr(row, "width", None),
+            height=getattr(row, "height", None),
+            min_depth=row.min_depth,
+            max_depth=row.max_depth,
+            inference_ms=row.inference_ms,
+            vram_peak_mb=row.vram_peak_mb,
+            has_color_preview=bool(getattr(row, "color_preview_key", None)),
+            created_at=row.created_at,
+        )
 
 
 class ProcessingJobRead(BaseModel):
@@ -162,14 +188,62 @@ class ProcessingJobRead(BaseModel):
 
     id: str
     project_id: str
+    media_asset_id: str | None = None
     job_type: str
     status: str
     stage: str
+    progress_mode: Literal["indeterminate", "determinate"] = "indeterminate"
     progress_pct: float
-    error_code: str | None
-    error_message: str | None
+    cache_hit: bool = False
+    result_depth_id: str | None = None
+    error_code: str | None = None
+    error_message: str | None = None
+    suggested_retry: dict[str, Any] | None = None
     created_at: datetime
-    completed_at: datetime | None
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+
+    @classmethod
+    def from_orm_row(cls, row: Any) -> ProcessingJobRead:
+        cache_hit = False
+        try:
+            parsed_params = json.loads(row.params_json or "{}")
+            if isinstance(parsed_params, dict):
+                cache_hit = bool(parsed_params.get("cache_hit", False))
+        except Exception:
+            cache_hit = False
+
+        suggested: dict[str, Any] | None = None
+        raw_sug = getattr(row, "suggestion_json", None)
+        if raw_sug:
+            try:
+                parsed_sug = json.loads(raw_sug)
+                if isinstance(parsed_sug, dict):
+                    suggested = parsed_sug
+            except Exception:
+                suggested = None
+
+        prog_mode: Literal["indeterminate", "determinate"] = (
+            "indeterminate" if row.job_type == "image_depth" else "determinate"
+        )
+        return cls(
+            id=row.id,
+            project_id=row.project_id,
+            media_asset_id=row.media_asset_id,
+            job_type=row.job_type,
+            status=row.status,
+            stage=row.stage,
+            progress_mode=prog_mode,
+            progress_pct=row.progress_pct,
+            cache_hit=cache_hit,
+            result_depth_id=getattr(row, "result_depth_id", None),
+            error_code=row.error_code,
+            error_message=row.error_message,
+            suggested_retry=suggested,
+            created_at=row.created_at,
+            started_at=row.started_at,
+            completed_at=row.completed_at,
+        )
 
 
 class ProjectRead(BaseModel):
@@ -305,9 +379,9 @@ def get_project(
             else None
         ),
         media_assets=[MediaAssetRead.model_validate(a) for a in project.media_assets],
-        depth_results=[DepthResultRead.model_validate(d) for d in project.depth_results],
+        depth_results=[DepthResultRead.from_orm_row(d) for d in project.depth_results],
         processing_jobs=[
-            ProcessingJobRead.model_validate(j) for j in project.processing_jobs
+            ProcessingJobRead.from_orm_row(j) for j in project.processing_jobs
         ],
     )
 
@@ -460,7 +534,26 @@ async def post_import_depth_map(
         settings=settings,
         storage=StorageManager(settings),
     )
-    return DepthResultRead.model_validate(result)
+    return DepthResultRead.from_orm_row(result)
+
+
+@projects_router.get(
+    "/{project_id}/depth-results",
+    response_model=list[DepthResultRead],
+    summary="List generated or imported depth map results for an owned project",
+)
+def get_project_depth_results(
+    project_id: str,
+    current_user: User = Depends(get_current_user),
+    db: OrmSession = Depends(get_db),
+) -> list[DepthResultRead]:
+    project = get_project_for_owner(
+        db,
+        project_id=project_id,
+        owner_id=current_user.id,
+        with_details=True,
+    )
+    return [DepthResultRead.from_orm_row(d) for d in project.depth_results]
 
 
 @media_router.get(
@@ -528,11 +621,28 @@ def stream_media_thumbnail(
 
 
 @depth_router.get(
+    "/{depth_result_id}",
+    response_model=DepthResultRead,
+    summary="Inspect metadata for an owned depth prediction result",
+)
+def get_depth_result_metadata(
+    depth_result_id: str,
+    current_user: User = Depends(get_current_user),
+    db: OrmSession = Depends(get_db),
+) -> DepthResultRead:
+    record = get_depth_result_for_owner(
+        db, depth_result_id=depth_result_id, owner_id=current_user.id
+    )
+    return DepthResultRead.from_orm_row(record)
+
+
+@depth_router.get(
     "/{depth_result_id}/preview",
-    summary="Stream an owned depth result image",
+    summary="Stream an owned depth result preview (base 16-bit, 8-bit grayscale, or colorized)",
 )
 def stream_depth_preview(
     depth_result_id: str,
+    variant: Literal["base", "gray8", "norm16", "color"] = Query(default="base"),
     current_user: User = Depends(get_current_user),
     db: OrmSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
@@ -540,14 +650,23 @@ def stream_depth_preview(
     record = get_depth_result_for_owner(
         db, depth_result_id=depth_result_id, owner_id=current_user.id
     )
-    key = record.preview_16bit_key or record.raw_cache_key
+    if variant == "gray8":
+        key = record.preview_8bit_key or record.preview_16bit_key or record.raw_cache_key
+    elif variant == "color":
+        key = record.color_preview_key or record.preview_8bit_key or record.preview_16bit_key or record.raw_cache_key
+    elif variant == "norm16":
+        key = record.preview_16bit_key or record.preview_8bit_key or record.raw_cache_key
+    else:
+        # "base": unclipped 16-bit normalized proximity for live 2D Canvas LUT + percentile toggle
+        key = record.preview_16bit_key or record.preview_8bit_key or record.raw_cache_key
+
     storage = StorageManager(settings)
     path = storage.safe_resolve(storage.depth_cache_dir, key)
     if not path.is_file():
         raise AppError(
             status_code=404,
             code="DEPTH_RESULT_NOT_FOUND",
-            message="Depth file is missing from local cache.",
+            message="Depth preview file is missing from local cache.",
         )
     return FileResponse(path=path)
 

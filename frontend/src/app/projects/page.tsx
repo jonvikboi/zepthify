@@ -44,6 +44,7 @@ import {
   fetchBackendHealth,
   fetchExports,
   fetchProjects,
+  getExportDownloadUrl,
   updateProject,
 } from "@/lib/api/client";
 import { cn } from "@/lib/utils";
@@ -768,9 +769,20 @@ function ProjectsDashboardContent({ user }: { user: UserRead }) {
                           {exp.export_format} &bull; {exp.layout}
                         </p>
                       </div>
-                      <Badge variant="default">
-                        {Math.max(1, Math.round(exp.file_size_bytes / 1024))} KB
-                      </Badge>
+                      <div className="flex items-center gap-3">
+                        <Badge variant="default">
+                          {Math.max(1, Math.round(exp.file_size_bytes / 1024))} KB
+                        </Badge>
+                        <Button variant="secondary" size="sm" asChild>
+                          <a
+                            href={getExportDownloadUrl(exp.id)}
+                            download={exp.filename}
+                          >
+                            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                            Download
+                          </a>
+                        </Button>
+                      </div>
                     </div>
                   ))}
                 </div>

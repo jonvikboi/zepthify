@@ -259,7 +259,7 @@ export function EditorLeftPanel({
                     const selected =
                       !useDevFixtureDepth && activeDepthResultId === result.id;
                     const previewUrl = resolveApiAssetUrl(
-                      `/api/v1/depth-results/${result.id}/preview`
+                      `/api/v1/depth-results/${result.id}/preview?variant=gray8`
                     );
                     return (
                       <button
@@ -291,7 +291,10 @@ export function EditorLeftPanel({
                               : result.model_id.replace("depth-anything/", "")}
                           </p>
                           <p className="font-mono text-[10px] text-z-text-muted tabular-nums">
-                            {result.process_res}px &bull; {result.normalization_mode}
+                            {result.process_res}px
+                            {result.inference_ms !== null
+                              ? ` · ${result.inference_ms === 0 ? "cached" : `${result.inference_ms}ms`}`
+                              : ` · ${result.normalization_mode}`}
                           </p>
                         </div>
                       </button>
@@ -300,7 +303,7 @@ export function EditorLeftPanel({
                 </div>
               ) : (
                 <p className="rounded border border-dashed border-z-border bg-z-bg/60 p-3 text-[11px] leading-relaxed text-z-text-muted">
-                  No depth maps yet. Import an existing depth map above, or await Phase 5 local Depth Anything 3 inference.
+                  No depth maps yet. Click Generate Depth in the Right Inspector to run Depth Anything 3, or import an external depth map above.
                 </p>
               )}
 
@@ -417,8 +420,18 @@ export function EditorLeftPanel({
                       </Badge>
                     </div>
                     <p className="mt-1 font-mono text-[10px] text-z-text-muted tabular-nums">
-                      {job.stage} &bull; {Math.round(job.progress_pct)}%
+                      {job.stage}
+                      {job.cache_hit
+                        ? " · cache hit"
+                        : job.progress_mode === "determinate"
+                          ? ` · ${Math.round(job.progress_pct)}%`
+                          : ""}
                     </p>
+                    {job.error_message ? (
+                      <p className="mt-1 text-[10px] text-z-error">
+                        {job.error_message}
+                      </p>
+                    ) : null}
                   </div>
                 ))}
               </div>

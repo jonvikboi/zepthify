@@ -6,7 +6,11 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import { EditorBottomBar } from "@/components/editor/editor-bottom-bar";
-import { ExportDialog, ShortcutsDialog } from "@/components/editor/editor-dialogs";
+import {
+  ExportDialog,
+  InferenceRetryDialog,
+  ShortcutsDialog,
+} from "@/components/editor/editor-dialogs";
 import { EditorLeftPanel } from "@/components/editor/editor-left-panel";
 import { EditorRightInspector } from "@/components/editor/editor-right-inspector";
 import { EditorTopBar } from "@/components/editor/editor-top-bar";
@@ -14,13 +18,22 @@ import { EditorViewport } from "@/components/editor/editor-viewport";
 import { Button } from "@/components/ui/button";
 import {
   ApiClientError,
+  cancelProcessingJob,
+  fetchJobStatus,
   fetchProjectDetail,
   importProjectDepthMap,
   saveEditorSettings,
+  startProjectDepthJob,
+  subscribeToJobEvents,
   updateProject,
   uploadProjectMedia,
 } from "@/lib/api/client";
 import { useEditorStore } from "@/stores/editor-store";
+import type {
+  ProcessingJobRead,
+  StartDepthJobInput,
+  SuggestedRetry,
+} from "@/types/api";
 
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -29,23 +42,36 @@ function isEditableElement(target: EventTarget | null): boolean {
   return target.isContentEditable;
 }
 
+interface RetryPromptState {
+  errorCode: string;
+  errorMessage: string;
+  suggestedRetry: SuggestedRetry;
+}
+
 export function EditorWorkspace({ projectId }: { projectId: string }) {
   const queryClient = useQueryClient();
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const mediaInputRef = useRef<HTMLInputElement | null>(null);
   const depthInputRef = useRef<HTMLInputElement | null>(null);
   const replaceModeRef = useRef(false);
+  const sseUnsubRef = useRef<(() => void) | null>(null);
 
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [mobileLeftOpen, setMobileLeftOpen] = useState(false);
   const [mobileRightOpen, setMobileRightOpen] = useState(false);
 
+  const [liveJob, setLiveJob] = useState<ProcessingJobRead | null>(null);
+  const [jobErrorMsg, setJobErrorMsg] = useState<string | null>(null);
+  const [retryPrompt, setRetryPrompt] = useState<RetryPromptState | null>(null);
+
   // Zustand store selectors & actions
   const adjustments = useEditorStore((s) => s.adjustments);
   const aiConfig = useEditorStore((s) => s.aiConfig);
+  const setAiConfig = useEditorStore((s) => s.setAiConfig);
   const presets = useEditorStore((s) => s.presets);
   const isDirty = useEditorStore((s) => s.isDirty);
+  const activeDepthResultId = useEditorStore((s) => s.activeDepthResultId);
   const hydrateFromServer = useEditorStore((s) => s.hydrateFromServer);
   const setSaveStatus = useEditorStore((s) => s.setSaveStatus);
   const markSaved = useEditorStore((s) => s.markSaved);
@@ -72,6 +98,122 @@ export function EditorWorkspace({ projectId }: { projectId: string }) {
       : null;
   const depthResults = project?.depth_results ?? [];
   const processingJobs = project?.processing_jobs ?? [];
+
+  const latestServerJob =
+    processingJobs.length > 0 ? processingJobs[processingJobs.length - 1] : null;
+  const activeJob = liveJob ?? latestServerJob;
+
+  // Clean up any open SSE stream on unmount
+  useEffect(() => {
+    return () => {
+      sseUnsubRef.current?.();
+      sseUnsubRef.current = null;
+    };
+  }, []);
+
+  const handleTerminalJobUpdate = useCallback(
+    (job: ProcessingJobRead) => {
+      setLiveJob(job);
+      if (job.status === "completed") {
+        setJobErrorMsg(null);
+        setUseDevFixtureDepth(false);
+        if (job.result_depth_id) {
+          setActiveDepthResultId(job.result_depth_id);
+        }
+        if (useEditorStore.getState().viewMode === "original") {
+          setViewMode("split");
+        }
+        void queryClient.invalidateQueries({
+          queryKey: ["projects", "detail", projectId],
+        });
+        void queryClient.invalidateQueries({ queryKey: ["projects"] });
+      } else if (job.status === "failed") {
+        const msg = job.error_message ?? "Depth inference failed.";
+        setJobErrorMsg(msg);
+        if (job.suggested_retry) {
+          setRetryPrompt({
+            errorCode: job.error_code ?? "VRAM_EXHAUSTED",
+            errorMessage: msg,
+            suggestedRetry: job.suggested_retry,
+          });
+        }
+        void queryClient.invalidateQueries({
+          queryKey: ["projects", "detail", projectId],
+        });
+        void queryClient.invalidateQueries({ queryKey: ["projects"] });
+      } else if (job.status === "cancelled") {
+        setJobErrorMsg(null);
+        void queryClient.invalidateQueries({
+          queryKey: ["projects", "detail", projectId],
+        });
+        void queryClient.invalidateQueries({ queryKey: ["projects"] });
+      }
+    },
+    [
+      projectId,
+      queryClient,
+      setActiveDepthResultId,
+      setUseDevFixtureDepth,
+      setViewMode,
+    ]
+  );
+
+  const attachJobProgressStream = useCallback(
+    (jobId: string) => {
+      sseUnsubRef.current?.();
+
+      const pollUntilTerminal = async () => {
+        for (let attempt = 0; attempt < 120; attempt++) {
+          await new Promise((r) => window.setTimeout(r, 400));
+          try {
+            const polled = await fetchJobStatus(jobId);
+            if (
+              polled.status === "completed" ||
+              polled.status === "failed" ||
+              polled.status === "cancelled"
+            ) {
+              handleTerminalJobUpdate(polled);
+              return;
+            }
+            setLiveJob(polled);
+          } catch {
+            return;
+          }
+        }
+      };
+
+      sseUnsubRef.current = subscribeToJobEvents(
+        jobId,
+        (updated) => {
+          if (
+            updated.status === "completed" ||
+            updated.status === "failed" ||
+            updated.status === "cancelled"
+          ) {
+            handleTerminalJobUpdate(updated);
+          } else {
+            setLiveJob(updated);
+          }
+        },
+        () => {
+          void pollUntilTerminal();
+        }
+      );
+    },
+    [handleTerminalJobUpdate]
+  );
+
+  // If user reloads page while a server job is queued/running, attach SSE listener
+  const serverRunningJobId =
+    latestServerJob &&
+    (latestServerJob.status === "queued" || latestServerJob.status === "running")
+      ? latestServerJob.id
+      : null;
+
+  useEffect(() => {
+    if (!serverRunningJobId) return;
+    attachJobProgressStream(serverRunningJobId);
+  }, [serverRunningJobId, attachJobProgressStream]);
 
   // Hydrate Zustand store once server project detail loads
   useEffect(() => {
@@ -144,6 +286,8 @@ export function EditorWorkspace({ projectId }: { projectId: string }) {
     mutationFn: ({ file, replace }: { file: File; replace: boolean }) =>
       uploadProjectMedia(projectId, file, replace),
     onSuccess: () => {
+      setLiveJob(null);
+      setJobErrorMsg(null);
       void queryClient.invalidateQueries({
         queryKey: ["projects", "detail", projectId],
       });
@@ -162,6 +306,90 @@ export function EditorWorkspace({ projectId }: { projectId: string }) {
       });
     },
   });
+
+  const startDepthJobMutation = useMutation({
+    mutationFn: (input: StartDepthJobInput) =>
+      startProjectDepthJob(projectId, input),
+    onMutate: () => {
+      setJobErrorMsg(null);
+    },
+    onSuccess: (createdJob) => {
+      setRetryPrompt(null);
+      setLiveJob(createdJob);
+      attachJobProgressStream(createdJob.id);
+      void queryClient.invalidateQueries({
+        queryKey: ["projects", "detail", projectId],
+      });
+    },
+    onError: (err) => {
+      if (err instanceof ApiClientError) {
+        setJobErrorMsg(err.message);
+        if (err.suggestedRetry) {
+          setRetryPrompt({
+            errorCode: err.code,
+            errorMessage: err.message,
+            suggestedRetry: err.suggestedRetry,
+          });
+        }
+      } else {
+        setJobErrorMsg("Failed to start depth inference job.");
+      }
+    },
+  });
+
+  const cancelJobMutation = useMutation({
+    mutationFn: (jobId: string) => cancelProcessingJob(jobId),
+    onSuccess: (updatedJob) => {
+      setLiveJob(updatedJob);
+      if (updatedJob.status === "cancelled") {
+        sseUnsubRef.current?.();
+        sseUnsubRef.current = null;
+        void queryClient.invalidateQueries({
+          queryKey: ["projects", "detail", projectId],
+        });
+      }
+    },
+  });
+
+  const handleGenerateDepth = useCallback(() => {
+    if (!sourceAsset) return;
+    const colorizePreview =
+      adjustments.colormap !== "grayscale" &&
+      adjustments.colormap !== "grayscale-inverted"
+        ? adjustments.colormap
+        : null;
+    startDepthJobMutation.mutate({
+      media_asset_id: sourceAsset.id,
+      model_id: aiConfig.selected_model_id,
+      process_res: aiConfig.process_res,
+      device: aiConfig.preferred_device,
+      percentile_low: 1.0,
+      percentile_high: 99.0,
+      colorize_preview_colormap: colorizePreview,
+      force_recompute: false,
+    });
+  }, [sourceAsset, adjustments.colormap, aiConfig, startDepthJobMutation]);
+
+  const handleConfirmConsentRetry = useCallback(
+    (retry: SuggestedRetry) => {
+      // Only update user settings AFTER explicit confirmation in InferenceRetryDialog
+      setAiConfig({
+        selected_model_id: retry.model_id,
+        process_res: retry.process_res,
+        preferred_device: retry.device,
+      });
+      startDepthJobMutation.mutate({
+        media_asset_id: sourceAsset?.id ?? null,
+        model_id: retry.model_id,
+        process_res: retry.process_res,
+        device: retry.device,
+        percentile_low: 1.0,
+        percentile_high: 99.0,
+        force_recompute: false,
+      });
+    },
+    [setAiConfig, sourceAsset?.id, startDepthJobMutation]
+  );
 
   const openMediaPicker = useCallback((replace: boolean) => {
     replaceModeRef.current = replace;
@@ -195,6 +423,7 @@ export function EditorWorkspace({ projectId }: { projectId: string }) {
       if (key === "escape") {
         setShortcutsOpen(false);
         setExportOpen(false);
+        setRetryPrompt(null);
         setMobileLeftOpen(false);
         setMobileRightOpen(false);
         return;
@@ -253,7 +482,6 @@ export function EditorWorkspace({ projectId }: { projectId: string }) {
         project?.media_type === "video" &&
         sourceAsset
       ) {
-        // Avoid hijacking Space when a button or slider is focused
         const tag = (event.target as HTMLElement | null)?.tagName.toLowerCase();
         if (tag !== "button" && tag !== "a") {
           event.preventDefault();
@@ -361,6 +589,9 @@ export function EditorWorkspace({ projectId }: { projectId: string }) {
           ? importDepthMutation.error.message
           : null;
 
+  const isJobRunning =
+    activeJob?.status === "queued" || activeJob?.status === "running";
+
   const leftPanelElement = (
     <EditorLeftPanel
       projectMediaType={project.media_type}
@@ -375,7 +606,22 @@ export function EditorWorkspace({ projectId }: { projectId: string }) {
     />
   );
 
-  const rightPanelElement = <EditorRightInspector />;
+  const rightPanelElement = (
+    <EditorRightInspector
+      projectMediaType={project.media_type}
+      hasSourceMedia={Boolean(sourceAsset)}
+      activeJob={activeJob}
+      isStartingJob={startDepthJobMutation.isPending}
+      isCancellingJob={cancelJobMutation.isPending}
+      jobErrorMessage={jobErrorMsg}
+      onGenerateDepth={handleGenerateDepth}
+      onCancelJob={() => {
+        if (activeJob) {
+          cancelJobMutation.mutate(activeJob.id);
+        }
+      }}
+    />
+  );
 
   const viewportElement = (
     <EditorViewport
@@ -384,17 +630,19 @@ export function EditorWorkspace({ projectId }: { projectId: string }) {
       videoRef={videoRef}
       isUploading={uploadMediaMutation.isPending}
       uploadError={uploadErrorMsg}
+      isGeneratingDepth={isJobRunning || startDepthJobMutation.isPending}
       onFileDropped={(file) =>
         uploadMediaMutation.mutate({ file, replace: Boolean(sourceAsset) })
       }
       onImportDepthMap={openDepthPicker}
+      onGenerateDepth={handleGenerateDepth}
     />
   );
 
   const bottomElement = (
     <EditorBottomBar
       projectMediaType={project.media_type}
-      projectStatus={project.status}
+      projectStatus={isJobRunning ? "processing" : project.status}
       sourceAsset={sourceAsset}
       hasDepthResult={depthResults.length > 0}
       videoRef={videoRef}
@@ -583,10 +831,23 @@ export function EditorWorkspace({ projectId }: { projectId: string }) {
       />
       <ExportDialog
         open={exportOpen}
+        projectId={project.id}
         projectName={project.name}
         mediaType={project.media_type}
+        sourceWidth={sourceAsset?.width ?? null}
+        sourceHeight={sourceAsset?.height ?? null}
+        activeDepthResultId={activeDepthResultId}
         hasDepthResult={depthResults.length > 0}
         onClose={() => setExportOpen(false)}
+      />
+      <InferenceRetryDialog
+        open={Boolean(retryPrompt)}
+        errorCode={retryPrompt?.errorCode ?? null}
+        errorMessage={retryPrompt?.errorMessage ?? null}
+        suggestedRetry={retryPrompt?.suggestedRetry ?? null}
+        isRetrying={startDepthJobMutation.isPending}
+        onConfirmRetry={handleConfirmConsentRetry}
+        onClose={() => setRetryPrompt(null)}
       />
     </div>
   );

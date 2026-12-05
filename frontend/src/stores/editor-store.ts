@@ -34,7 +34,7 @@ export const DEFAULT_ADJUSTMENTS: DepthAdjustments = {
 };
 
 export const DEFAULT_AI_CONFIG: AiInferenceConfig = {
-  selected_model_id: "depth-anything/DA3-SMALL",
+  selected_model_id: "depth-anything/DA3-BASE",
   process_res: 504,
   preferred_device: "cuda",
 };

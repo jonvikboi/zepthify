@@ -128,9 +128,13 @@ def create_project(
     db.add(project)
     db.flush()
 
+    default_model = (
+        "depth-anything/DA3-BASE" if media_type == "image" else "depth-anything/DA3-SMALL"
+    )
     settings_row = EditorSettings(
         project_id=project.id,
         owner_id=owner_id,
+        selected_model_id=default_model,
         created_at=now,
         updated_at=now,
     )
@@ -480,11 +484,16 @@ def duplicate_project(
     db.flush()
 
     src_settings = source.editor_settings
+    fallback_model = (
+        "depth-anything/DA3-BASE"
+        if source.media_type == "image"
+        else "depth-anything/DA3-SMALL"
+    )
     cloned_settings = EditorSettings(
         project_id=cloned.id,
         owner_id=owner_id,
         selected_model_id=(
-            src_settings.selected_model_id if src_settings else "depth-anything/DA3-SMALL"
+            src_settings.selected_model_id if src_settings else fallback_model
         ),
         process_res=(src_settings.process_res if src_settings else 504),
         colormap=(src_settings.colormap if src_settings else "grayscale"),
@@ -539,6 +548,11 @@ def delete_project(
         for depth in project.depth_results:
             _unlink_safely(storage, storage.depth_cache_dir, depth.raw_cache_key)
             _unlink_safely(storage, storage.depth_cache_dir, depth.preview_16bit_key)
+            _unlink_safely(storage, storage.depth_cache_dir, depth.preview_8bit_key)
+            _unlink_safely(storage, storage.depth_cache_dir, depth.color_preview_key)
+            _unlink_safely(storage, storage.depth_cache_dir, depth.confidence_key)
+        for export_rec in project.export_records:
+            _unlink_safely(storage, storage.exports_dir, export_rec.storage_key)
 
     db.delete(project)
     db.commit()

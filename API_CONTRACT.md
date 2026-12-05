@@ -45,11 +45,11 @@ Canonical `error.code` values:
 - `VALIDATION_ERROR` (`422`)
 - `UNAUTHORIZED` (`401`), `INVALID_CREDENTIALS` (`401`)
 - `FORBIDDEN` (`403`), `ORIGIN_NOT_ALLOWED` (`403`), `CSRF_INVALID` (`403`), `ACCOUNT_DISABLED` (`403`)
-- `PROJECT_NOT_FOUND` (`404`), `MEDIA_NOT_FOUND` (`404`)
+- `PROJECT_NOT_FOUND` (`404`), `MEDIA_NOT_FOUND` (`404`), `DEPTH_RESULT_NOT_FOUND` (`404`), `JOB_NOT_FOUND` (`404`), `EXPORT_NOT_FOUND` (`404`)
 - `EMAIL_ALREADY_EXISTS` (`409`), `CONFLICT` (`409`)
-- `UNSUPPORTED_MEDIA_TYPE` (`415`), `PAYLOAD_TOO_LARGE` (`413`)
-- `MODEL_CHECKPOINT_MISSING` (`424`), `VRAM_EXHAUSTED` (`507`)
-- `FFMPEG_UNAVAILABLE` (`503`), `JOB_CANCELLED` (`409`), `INTERNAL_ERROR` (`500`)
+- `UNSUPPORTED_MEDIA_TYPE` (`415`), `PAYLOAD_TOO_LARGE` (`413`), `QUEUE_FULL` (`429`)
+- `MODEL_CHECKPOINT_MISSING` (`424`), `CUDA_UNAVAILABLE` (`503`), `VRAM_EXHAUSTED` (`507`)
+- `FFMPEG_UNAVAILABLE` (`503`), `JOB_CANCELLED` (`409`), `WORKER_RESTARTED` (`500`), `INTERNAL_ERROR` (`500`)
 
 ---
 
@@ -194,8 +194,52 @@ Returns `{ "items": ExportRecordRead[], "total": number }` scoped to `current_us
 
 ---
 
-## 5. Planned Upcoming Endpoints (Phases 5–6)
+## 5. Depth Anything 3 Models, Inference Jobs, SSE Progress & Image Exports (Implemented — Phase 5)
 
-- **System & AI Models:** `GET /api/v1/system/capabilities`, `GET /api/v1/models`, `POST /api/v1/models/unload`
-- **Depth Anything 3 CUDA Jobs & Streaming:** `POST /api/v1/media/{media_id}/depth-jobs`, `GET /api/v1/depth-maps/{depth_map_id}/raw-16bit`
-- **Background Jobs & Export Rendering:** `GET /api/v1/jobs`, `GET /api/v1/jobs/{job_id}`, `POST /api/v1/jobs/{job_id}/cancel`, `POST /api/v1/exports`, `GET /api/v1/exports/{export_id}/download`
+All routes below require an authenticated session (`401 UNAUTHORIZED` otherwise) and enforce `owner_id == current_user.id` (`403 FORBIDDEN` on cross-user access). State-changing routes also require valid `Origin` + `X-CSRF-Token`.
+
+### `GET /api/v1/models`
+Returns approved Depth Anything 3 model specs (`DA3-SMALL`, `DA3-BASE` default image model, `DA3MONO-LARGE`), supported resolution multiples of `14`, and live CUDA memory telemetry (`resident_model_id`, `allocated_mb`, `reserved_mb`, `free_mb`, `total_mb`).
+
+### `POST /api/v1/models/unload`
+Releases any resident Depth Anything 3 checkpoint from GPU VRAM (`gc.collect()` + `torch.cuda.empty_cache()`) and returns updated `GpuMemoryTelemetryRead`.
+
+### `POST /api/v1/projects/{project_id}/depth-jobs`
+Enqueues a serialized single-GPU image depth estimation job (`batch_size = 1`, `max_gpu_concurrency = 1`). Reuses deterministic cached predictions (`SHA-256` of source file + model + resolution + device + percentile bounds) unless `force_recompute: true`.
+- **Request:**
+```json
+{
+  "media_asset_id": "optional-defaults-to-latest",
+  "model_id": "depth-anything/DA3-BASE",
+  "process_res": 504,
+  "device": "cuda",
+  "percentile_low": 1.0,
+  "percentile_high": 99.0,
+  "colorize_preview_colormap": "inferno",
+  "force_recompute": false
+}
+```
+- **Response `202 Accepted`:** `ProcessingJobRead` (`progress_mode: "indeterminate"`, real stages: `queued` -> `validating_input` -> `checking_cache` -> `loading_model` -> `running_inference` -> `postprocessing` -> `saving_artifacts` -> `completed` | `failed` | `cancelled`).
+- **Consent-Gated Hardware Errors:** On `CUDA_UNAVAILABLE` (`503`) or `VRAM_EXHAUSTED` (`507` / failed job), returns `suggested_retry` (`{ "requires_user_consent": true, "model_id": "...", "process_res": 378, "device": "cuda" | "cpu", "description": "..." }`) without silently mutating user settings.
+
+### `GET /api/v1/jobs/{job_id}` & `GET /api/v1/jobs/{job_id}/events`
+- `GET /jobs/{job_id}`: Returns persistent `ProcessingJobRead` (including `cache_hit`, `result_depth_id`, and `suggested_retry`).
+- `GET /jobs/{job_id}/events`: Server-Sent Events (`text/event-stream`) streaming `event: progress` JSON snapshots on every real stage transition until terminal status.
+
+### `POST /api/v1/jobs/{job_id}/cancel`
+Cooperatively cancels a `queued` or `running` job, cleans up partial cache files, and restores project status.
+
+### `GET /api/v1/projects/{project_id}/depth-results`, `GET /api/v1/depth-results/{depth_result_id}`, & `GET /api/v1/depth-results/{depth_result_id}/preview`
+- Lists or inspects `DepthResultRead` metadata (`width`, `height`, `min_depth`, `max_depth`, `inference_ms`, `vram_peak_mb`, `device_type`, `has_color_preview`).
+- `/preview?variant=base|gray8|norm16|color`: Streams the 16-bit unclipped proximity base (`base`/`norm16`), robust percentile 8-bit grayscale preview (`gray8`), or optional colorized preview (`color`).
+
+### `POST /api/v1/projects/{project_id}/exports` & `GET /api/v1/exports/{export_id}/download`
+- `POST /projects/{project_id}/exports`: Renders deterministic full-resolution exports at exact EXIF-corrected source dimensions `(W_orig, H_orig)` (or `(2 * W_orig, H_orig)` for `side_by_side`) from cached `*_raw.npy` using the shared 7-step post-processing order (`png_16bit`, `png_8bit`, `tiff_16bit`) without rerunning AI inference. Returns `201 Created` (`ExportRecordRead`).
+- `GET /exports/{export_id}/download`: Streams the rendered file attachment (`403 FORBIDDEN` on cross-user access).
+
+---
+
+## 6. Planned Upcoming Endpoints (Phase 6)
+
+- **Chunked Video Depth Inference & Temporal Stabilization:** `POST /api/v1/projects/{project_id}/video-depth-jobs`
+- **FFmpeg Video Export Muxing:** H.264/H.265 MP4, side-by-side comparison video, and PNG-sequence ZIP archives.

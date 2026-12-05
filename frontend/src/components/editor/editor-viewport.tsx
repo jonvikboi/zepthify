@@ -121,8 +121,10 @@ interface EditorViewportProps {
   videoRef: RefObject<HTMLVideoElement | null>;
   isUploading: boolean;
   uploadError: string | null;
+  isGeneratingDepth?: boolean;
   onFileDropped: (file: File) => void;
   onImportDepthMap: () => void;
+  onGenerateDepth?: () => void;
 }
 
 export function EditorViewport({
@@ -131,8 +133,10 @@ export function EditorViewport({
   videoRef,
   isUploading,
   uploadError,
+  isGeneratingDepth = false,
   onFileDropped,
   onImportDepthMap,
+  onGenerateDepth,
 }: EditorViewportProps) {
   const viewportRootRef = useRef<HTMLDivElement>(null);
   const splitBoxRef = useRef<HTMLDivElement>(null);
@@ -338,13 +342,32 @@ export function EditorViewport({
       <Layers className="h-6 w-6 text-z-text-muted" aria-hidden="true" />
       <div className="space-y-1">
         <p className="font-display text-sm font-medium text-z-text-primary">
-          No depth map attached yet
+          {isGeneratingDepth ? "Generating Depth Map..." : "No depth map attached yet"}
         </p>
         <p className="max-w-xs text-xs leading-relaxed text-z-text-secondary">
-          Import an existing depth map PNG/JPG or enable the explicitly labeled Dev Fixture to test non-destructive depth adjustments.
+          {projectMediaType === "image"
+            ? "Run local Depth Anything 3 inference, import an external depth map, or enable the labeled Dev Fixture."
+            : "Import an existing depth map PNG/JPG or enable the explicitly labeled Dev Fixture."}
         </p>
       </div>
       <div className="flex flex-wrap justify-center gap-2">
+        {projectMediaType === "image" && onGenerateDepth ? (
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={isGeneratingDepth}
+            onClick={onGenerateDepth}
+          >
+            {isGeneratingDepth ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                Inferring...
+              </>
+            ) : (
+              "Generate Depth"
+            )}
+          </Button>
+        ) : null}
         <Button variant="secondary" size="sm" onClick={onImportDepthMap}>
           Import Depth Map
         </Button>

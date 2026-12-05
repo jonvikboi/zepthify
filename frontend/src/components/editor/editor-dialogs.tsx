@@ -1,11 +1,32 @@
 "use client";
 
-import { Download, Keyboard, Layers } from "lucide-react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Download,
+  Keyboard,
+  Loader2,
+  RefreshCw,
+} from "lucide-react";
+import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
+import {
+  ApiClientError,
+  createProjectImageExport,
+  getExportDownloadUrl,
+} from "@/lib/api/client";
 import { useEditorStore } from "@/stores/editor-store";
-import type { ProjectMediaType } from "@/types/api";
+import { cn } from "@/lib/utils";
+import type {
+  ExportRecordRead,
+  ImageExportFormat,
+  ImageExportLayout,
+  ProjectMediaType,
+  SuggestedRetry,
+} from "@/types/api";
 
 const SHORTCUTS = [
   { keys: "Ctrl + O", description: "Import source media" },
@@ -65,19 +86,65 @@ export function ShortcutsDialog({
 
 export function ExportDialog({
   open,
+  projectId,
   projectName,
   mediaType,
+  sourceWidth,
+  sourceHeight,
+  activeDepthResultId,
   hasDepthResult,
   onClose,
 }: {
   open: boolean;
+  projectId: string;
   projectName: string;
   mediaType: ProjectMediaType;
+  sourceWidth: number | null;
+  sourceHeight: number | null;
+  activeDepthResultId: string | null;
   hasDepthResult: boolean;
   onClose: () => void;
 }) {
+  const queryClient = useQueryClient();
   const adjustments = useEditorStore((s) => s.adjustments);
-  const aiConfig = useEditorStore((s) => s.aiConfig);
+  const [exportFormat, setExportFormat] = useState<ImageExportFormat>("png_16bit");
+  const [layout, setLayout] = useState<ImageExportLayout>("depth_only");
+  const [lastExport, setLastExport] = useState<ExportRecordRead | null>(null);
+
+  const exportMutation = useMutation({
+    mutationFn: () =>
+      createProjectImageExport(projectId, {
+        depth_result_id: activeDepthResultId,
+        export_format: exportFormat,
+        layout,
+        adjustments,
+      }),
+    onSuccess: (record) => {
+      setLastExport(record);
+      void queryClient.invalidateQueries({ queryKey: ["exports"] });
+      // Trigger direct file download via authenticated cookie endpoint
+      const link = document.createElement("a");
+      link.href = getExportDownloadUrl(record.id);
+      link.download = record.filename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    },
+  });
+
+  const outWidth =
+    sourceWidth && layout === "side_by_side" ? sourceWidth * 2 : sourceWidth;
+  const outHeight = sourceHeight;
+
+  const canRenderExport =
+    mediaType === "image" && hasDepthResult && !exportMutation.isPending;
+
+  const errorMessage =
+    exportMutation.error instanceof ApiClientError
+      ? exportMutation.error.message
+      : exportMutation.error
+        ? "Export rendering failed."
+        : null;
 
   return (
     <Dialog
@@ -85,38 +152,164 @@ export function ExportDialog({
       onClose={onClose}
       eyebrow="EXPORT DELIVERABLE"
       title={`Export "${projectName}"`}
-      description="Deterministic rendering mirrors your current non-destructive depth grading."
+      description="Renders at exact source pixel dimensions using the shared post-processing pipeline."
     >
       <div className="space-y-4">
-        <div className="grid grid-cols-2 gap-2.5 font-mono text-xs">
-          <div className="rounded border border-z-border bg-z-bg p-3">
-            <div className="text-[10px] uppercase text-z-text-muted">Target Format</div>
-            <div className="mt-1 text-z-text-primary">
-              {mediaType === "video" ? "H.264 MP4 / PNG Seq ZIP" : "16-Bit PNG / TIFF / 8-Bit PNG"}
-            </div>
+        {mediaType === "video" ? (
+          <div className="rounded-md border border-z-border bg-z-bg p-4 text-xs leading-relaxed text-z-text-secondary">
+            Video H.264 MP4 and PNG-sequence muxing activate in Phase 6. Image 16-bit PNG, 8-bit PNG, and TIFF exports are active now.
           </div>
-          <div className="rounded border border-z-border bg-z-bg p-3">
-            <div className="text-[10px] uppercase text-z-text-muted">Active Palette</div>
-            <div className="mt-1 uppercase text-z-accent">
-              {adjustments.colormap} {adjustments.invert ? "(Inverted)" : ""}
+        ) : (
+          <>
+            {/* Format Selection */}
+            <div className="space-y-1.5">
+              <span className="block font-mono text-[10px] uppercase tracking-[0.1em] text-z-text-muted">
+                File Format &amp; Bit Depth
+              </span>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    {
+                      id: "png_16bit",
+                      label: "16-Bit PNG",
+                      note: "Lossless uint16",
+                    },
+                    {
+                      id: "png_8bit",
+                      label: "8-Bit PNG",
+                      note: "sRGB / Color LUT",
+                    },
+                    {
+                      id: "tiff_16bit",
+                      label: "16-Bit TIFF",
+                      note: "VFX Compositing",
+                    },
+                  ] as const
+                ).map((fmt) => {
+                  const active = exportFormat === fmt.id;
+                  return (
+                    <button
+                      key={fmt.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setExportFormat(fmt.id)}
+                      className={cn(
+                        "rounded border p-2.5 text-left transition-colors cursor-pointer",
+                        active
+                          ? "border-z-accent bg-z-elevated"
+                          : "border-z-border bg-z-bg hover:border-z-border-strong"
+                      )}
+                    >
+                      <div className="font-mono text-xs font-medium text-z-text-primary">
+                        {fmt.label}
+                      </div>
+                      <div className="mt-0.5 font-mono text-[10px] text-z-text-muted">
+                        {fmt.note}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </div>
-        </div>
 
-        <div className="rounded-md border border-z-border bg-z-bg p-4">
-          <div className="flex items-center justify-between">
-            <span className="inline-flex items-center gap-1.5 font-mono text-[11px] uppercase text-z-text-primary">
-              <Layers className="h-3.5 w-3.5 text-z-accent" aria-hidden="true" />
-              Export Renderer Status
-            </span>
-            <Badge variant="outline">AWAITING PHASE 5/6</Badge>
-          </div>
-          <p className="mt-2 text-xs leading-relaxed text-z-text-secondary">
-            {hasDepthResult
-              ? `Your non-destructive grading settings (${aiConfig.selected_model_id.replace("depth-anything/", "")}, ${adjustments.colormap}) are saved in SQLite. Server-side 16-bit PNG/TIFF/MP4 export workers will be activated alongside the Depth Anything 3 inference pipeline.`
-              : "Generate or import a depth map first. Server-side 16-bit PNG, TIFF, and H.264 MP4 export rendering activates with the upcoming inference & export worker phase."}
-          </p>
-        </div>
+            {/* Layout Selection */}
+            <div className="space-y-1.5">
+              <span className="block font-mono text-[10px] uppercase tracking-[0.1em] text-z-text-muted">
+                Composition Layout
+              </span>
+              <div className="grid grid-cols-2 gap-2">
+                {(
+                  [
+                    {
+                      id: "depth_only",
+                      label: "Depth Map Only",
+                      note: "1:1 aspect ratio match",
+                    },
+                    {
+                      id: "side_by_side",
+                      label: "Side-by-Side",
+                      note: "Source RGB + Graded Depth",
+                    },
+                  ] as const
+                ).map((item) => {
+                  const active = layout === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setLayout(item.id)}
+                      className={cn(
+                        "rounded border p-2.5 text-left transition-colors cursor-pointer",
+                        active
+                          ? "border-z-accent bg-z-elevated"
+                          : "border-z-border bg-z-bg hover:border-z-border-strong"
+                      )}
+                    >
+                      <div className="font-mono text-xs font-medium text-z-text-primary">
+                        {item.label}
+                      </div>
+                      <div className="mt-0.5 font-mono text-[10px] text-z-text-muted">
+                        {item.note}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Output Summary */}
+            <div className="grid grid-cols-2 gap-2.5 font-mono text-xs">
+              <div className="rounded border border-z-border bg-z-bg p-3">
+                <div className="text-[10px] uppercase text-z-text-muted">
+                  Output Dimensions
+                </div>
+                <div className="mt-1 text-z-text-primary tabular-nums">
+                  {outWidth && outHeight ? `${outWidth} × ${outHeight}px` : "Original Resolution"}
+                </div>
+              </div>
+              <div className="rounded border border-z-border bg-z-bg p-3">
+                <div className="text-[10px] uppercase text-z-text-muted">
+                  Active Palette
+                </div>
+                <div className="mt-1 uppercase text-z-accent">
+                  {adjustments.colormap} {adjustments.invert ? "(Inverted)" : ""}
+                </div>
+              </div>
+            </div>
+
+            {!hasDepthResult ? (
+              <p className="rounded border border-dashed border-z-border bg-z-bg p-3 text-xs text-z-text-secondary">
+                Generate a Depth Anything 3 prediction (or import a depth map) first to enable export rendering.
+              </p>
+            ) : null}
+
+            {errorMessage ? (
+              <div
+                role="alert"
+                className="rounded border border-z-error/40 bg-z-error/10 p-3 text-xs text-z-error"
+              >
+                {errorMessage}
+              </div>
+            ) : null}
+
+            {lastExport ? (
+              <div className="flex items-center justify-between gap-2 rounded border border-z-accent/40 bg-z-accent/10 px-3 py-2.5 text-xs text-z-text-primary">
+                <span className="inline-flex items-center gap-2 truncate font-mono text-[11px]">
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-z-accent" aria-hidden="true" />
+                  <span className="truncate">{lastExport.filename}</span>
+                </span>
+                <a
+                  href={getExportDownloadUrl(lastExport.id)}
+                  download={lastExport.filename}
+                  className="shrink-0 font-mono text-[11px] uppercase text-z-accent underline"
+                >
+                  Download Again
+                </a>
+              </div>
+            ) : null}
+          </>
+        )}
 
         <div className="flex justify-end gap-2 border-t border-z-border pt-4">
           <Button variant="secondary" size="sm" onClick={onClose}>
@@ -125,12 +318,121 @@ export function ExportDialog({
           <Button
             variant="primary"
             size="sm"
-            disabled
-            title="Server-side export worker activates in Phase 5/6"
+            disabled={!canRenderExport}
+            onClick={() => exportMutation.mutate()}
           >
-            <Download className="h-3.5 w-3.5" aria-hidden="true" />
-            Render Export (Phase 5)
+            {exportMutation.isPending ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                Rendering Full-Res...
+              </>
+            ) : (
+              <>
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                Render &amp; Download
+              </>
+            )}
           </Button>
+        </div>
+      </div>
+    </Dialog>
+  );
+}
+
+export function InferenceRetryDialog({
+  open,
+  errorCode,
+  errorMessage,
+  suggestedRetry,
+  isRetrying,
+  onConfirmRetry,
+  onClose,
+}: {
+  open: boolean;
+  errorCode: string | null;
+  errorMessage: string | null;
+  suggestedRetry: SuggestedRetry | null;
+  isRetrying: boolean;
+  onConfirmRetry: (retry: SuggestedRetry) => void;
+  onClose: () => void;
+}) {
+  return (
+    <Dialog
+      open={open}
+      onClose={onClose}
+      eyebrow="EXPLICIT HARDWARE CONSENT REQUIRED"
+      title={
+        errorCode === "CUDA_UNAVAILABLE"
+          ? "CUDA Accelerator Unavailable"
+          : "GPU Memory Limit Reached (6 GB Budget)"
+      }
+      description="Zepthify never downgrades your model, resolution, or device silently. Review and confirm below if you want to retry with adjusted settings."
+    >
+      <div className="space-y-4">
+        <div className="flex items-start gap-2.5 rounded-md border border-z-error/40 bg-z-error/10 p-3.5 text-xs text-z-text-primary">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-z-error" aria-hidden="true" />
+          <div className="space-y-1">
+            <div className="font-mono text-[11px] uppercase text-z-error">
+              {errorCode ?? "INFERENCE_ERROR"}
+            </div>
+            <p className="leading-relaxed text-z-text-secondary">
+              {errorMessage ?? "Inference could not complete with the current hardware budget."}
+            </p>
+          </div>
+        </div>
+
+        {suggestedRetry ? (
+          <div className="space-y-2 rounded-md border border-z-border bg-z-bg p-3.5">
+            <div className="flex items-center justify-between">
+              <span className="font-mono text-[10px] uppercase tracking-[0.1em] text-z-accent">
+                Proposed Retry Configuration
+              </span>
+              <Badge variant="outline">REQUIRES CONSENT</Badge>
+            </div>
+            <p className="text-xs text-z-text-primary">{suggestedRetry.description}</p>
+            <div className="grid grid-cols-3 gap-2 pt-1 font-mono text-[11px] text-z-text-secondary tabular-nums">
+              <div className="rounded border border-z-border bg-z-surface px-2.5 py-1.5">
+                <div className="text-[9px] uppercase text-z-text-muted">Model</div>
+                <div className="truncate text-z-text-primary">
+                  {suggestedRetry.model_id.replace("depth-anything/", "")}
+                </div>
+              </div>
+              <div className="rounded border border-z-border bg-z-surface px-2.5 py-1.5">
+                <div className="text-[9px] uppercase text-z-text-muted">Resolution</div>
+                <div className="text-z-text-primary">{suggestedRetry.process_res}px</div>
+              </div>
+              <div className="rounded border border-z-border bg-z-surface px-2.5 py-1.5">
+                <div className="text-[9px] uppercase text-z-text-muted">Device</div>
+                <div className="uppercase text-z-text-primary">{suggestedRetry.device}</div>
+              </div>
+            </div>
+          </div>
+        ) : null}
+
+        <div className="flex justify-end gap-2 border-t border-z-border pt-4">
+          <Button variant="secondary" size="sm" onClick={onClose}>
+            Keep Current Settings
+          </Button>
+          {suggestedRetry ? (
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={isRetrying}
+              onClick={() => onConfirmRetry(suggestedRetry)}
+            >
+              {isRetrying ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  Retrying...
+                </>
+              ) : (
+                <>
+                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  Apply &amp; Retry Inference
+                </>
+              )}
+            </Button>
+          ) : null}
         </div>
       </div>
     </Dialog>

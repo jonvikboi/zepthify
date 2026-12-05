@@ -120,12 +120,10 @@ export interface MediaAssetRead {
   width: number | null;
   height: number | null;
   duration_seconds: number | null;
-  fps: float | null;
+  fps: number | null;
   frame_count: number | null;
   created_at: string;
 }
-
-type float = number;
 
 export interface DepthResultRead {
   id: string;
@@ -134,22 +132,98 @@ export interface DepthResultRead {
   model_id: string;
   process_res: number;
   normalization_mode: string;
+  device_type?: string | null;
+  width?: number | null;
+  height?: number | null;
+  min_depth?: number | null;
+  max_depth?: number | null;
   inference_ms: number | null;
   vram_peak_mb: number | null;
+  has_color_preview?: boolean;
   created_at: string;
+}
+
+export interface SuggestedRetry {
+  reason: "vram_exhausted" | "cuda_unavailable" | string;
+  requires_user_consent: boolean;
+  model_id: string;
+  process_res: number;
+  device: "cuda" | "cpu";
+  description: string;
 }
 
 export interface ProcessingJobRead {
   id: string;
   project_id: string;
+  media_asset_id?: string | null;
   job_type: string;
   status: string;
   stage: string;
+  progress_mode?: "indeterminate" | "determinate";
   progress_pct: number;
+  cache_hit?: boolean;
+  result_depth_id?: string | null;
   error_code: string | null;
   error_message: string | null;
+  suggested_retry?: SuggestedRetry | null;
   created_at: string;
+  started_at?: string | null;
   completed_at: string | null;
+}
+
+export interface StartDepthJobInput {
+  media_asset_id?: string | null;
+  model_id: string;
+  process_res: number;
+  device: "cuda" | "cpu";
+  percentile_low?: number;
+  percentile_high?: number;
+  colorize_preview_colormap?: string | null;
+  force_recompute?: boolean;
+}
+
+export type ImageExportFormat = "png_16bit" | "png_8bit" | "tiff_16bit";
+export type ImageExportLayout = "depth_only" | "side_by_side";
+
+export interface CreateImageExportInput {
+  depth_result_id?: string | null;
+  export_format: ImageExportFormat;
+  layout: ImageExportLayout;
+  adjustments?: DepthAdjustments;
+}
+
+export interface GpuMemoryTelemetryRead {
+  cuda_available: boolean;
+  gpu_name: string | null;
+  bf16_supported: boolean;
+  resident_model_id: string | null;
+  resident_device: string | null;
+  allocated_mb: number | null;
+  reserved_mb: number | null;
+  free_mb: number | null;
+  total_mb: number | null;
+}
+
+export interface ModelSpecRead {
+  id: string;
+  preset: string;
+  tier: string;
+  label: string;
+  backbone: string;
+  params_millions: number;
+  supports_confidence: boolean;
+  supports_sky_mask: boolean;
+  supports_temporal_attention: boolean;
+  default_process_res: number;
+  allowed_process_res: number[];
+  recommended_vram_mb: number;
+}
+
+export interface ModelsCatalogResponse {
+  default_image_model_id: string;
+  default_process_res: number;
+  models: ModelSpecRead[];
+  gpu: GpuMemoryTelemetryRead;
 }
 
 export interface ProjectRead {

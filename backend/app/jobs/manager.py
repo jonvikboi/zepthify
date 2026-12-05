@@ -1,0 +1,798 @@
+"""Domain 8 — Persistent SQLite-backed Background Job Worker (Single-GPU Sequential Queue).
+
+Features:
+- Bounded worker queue (`maxsize=32`, 1 sequential worker thread) so FastAPI's asyncio
+  event loop is never blocked by synchronous image decoding, checkpoint loading, or CUDA passes.
+- Real stage reporting (`queued` -> `validating_input` -> `checking_cache` -> `loading_model`
+  -> `running_inference` -> `postprocessing` -> `saving_artifacts` -> `completed` | `failed` | `cancelled`).
+- Prediction caching keyed by source SHA-256 + model + resolution + device + percentile bounds.
+- Cooperative cancellation tokens (`threading.Event`) checked between every execution stage.
+- Startup recovery of orphaned `queued`/`running` jobs after an unclean process exit.
+"""
+
+from __future__ import annotations
+
+import json
+import queue
+import shutil
+import threading
+import uuid
+from collections.abc import Callable
+from datetime import datetime, timezone
+from typing import Any
+
+from sqlalchemy import desc, select
+from sqlalchemy.orm import Session as OrmSession
+
+from app.api.errors import AppError
+from app.core.config import Settings, get_settings
+from app.db.models import DepthResult, MediaAsset, ProcessingJob, Project
+from app.db.session import SessionLocal
+from app.inference.manager import (
+    InferenceCancelledError,
+    InferenceError,
+    ModelManager,
+    get_model_manager,
+)
+from app.processing.image.pipeline import (
+    ImagePipelineError,
+    compute_inference_cache_signature,
+    load_and_validate_source_image,
+    save_depth_prediction_artifacts,
+)
+from app.storage.manager import StorageManager
+
+MAX_QUEUE_SIZE = 32
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _cleanup_partial_depth_files(storage: StorageManager, project_id: str, depth_id: str) -> None:
+    proj_dir = storage.depth_cache_dir / project_id
+    if not proj_dir.is_dir():
+        return
+    for candidate in proj_dir.glob(f"{depth_id}*"):
+        try:
+            candidate.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+
+class JobManager:
+    """Bounded single-worker background job manager for serialized GPU depth processing."""
+
+    def __init__(
+        self,
+        *,
+        session_factory: Callable[[], OrmSession] = SessionLocal,
+        settings: Settings | None = None,
+        model_manager: ModelManager | None = None,
+    ) -> None:
+        self._session_factory = session_factory
+        self._settings = settings or get_settings()
+        self._storage = StorageManager(self._settings)
+        self._model_manager = model_manager or get_model_manager(self._storage.models_cache_dir)
+
+        self._queue: queue.Queue[str | None] = queue.Queue(maxsize=MAX_QUEUE_SIZE)
+        self._cancel_lock = threading.Lock()
+        self._cancel_events: dict[str, threading.Event] = {}
+        self._worker_thread: threading.Thread | None = None
+        self._started = False
+        self._stop_event = threading.Event()
+
+    @property
+    def model_manager(self) -> ModelManager:
+        return self._model_manager
+
+    def start(self) -> None:
+        """Recover orphaned jobs and launch the single sequential worker thread."""
+        if self._started and self._worker_thread and self._worker_thread.is_alive():
+            return
+        self._stop_event.clear()
+        self.recover_orphaned_jobs()
+        self._worker_thread = threading.Thread(
+            target=self._worker_loop,
+            name="zepthify-gpu-worker",
+            daemon=True,
+        )
+        self._started = True
+        self._worker_thread.start()
+
+    def stop(self, timeout: float = 3.0) -> None:
+        """Cooperatively stop the background worker thread."""
+        if not self._started:
+            return
+        self._stop_event.set()
+        try:
+            self._queue.put_nowait(None)
+        except queue.Full:
+            pass
+        if self._worker_thread and self._worker_thread.is_alive():
+            self._worker_thread.join(timeout=timeout)
+        self._started = False
+        self._worker_thread = None
+
+    def recover_orphaned_jobs(self) -> int:
+        """Mark any interrupted `queued`/`running` jobs from a previous run as failed."""
+        now = _utc_now()
+        with self._session_factory() as db:
+            orphans = list(
+                db.scalars(
+                    select(ProcessingJob).where(ProcessingJob.status.in_(("queued", "running")))
+                ).all()
+            )
+            if not orphans:
+                return 0
+
+            affected_project_ids: set[str] = set()
+            for job in orphans:
+                job.status = "failed"
+                job.stage = "failed"
+                job.error_code = "WORKER_RESTARTED"
+                job.error_message = (
+                    "Backend restarted while this job was queued or running. Start inference again."
+                )
+                job.completed_at = now
+                job.updated_at = now
+                affected_project_ids.add(job.project_id)
+
+            for pid in affected_project_ids:
+                proj = db.scalar(select(Project).where(Project.id == pid))
+                if proj and proj.status == "processing":
+                    has_depth = (
+                        db.scalar(
+                            select(DepthResult.id)
+                            .where(DepthResult.project_id == pid)
+                            .limit(1)
+                        )
+                        is not None
+                    )
+                    proj.status = "completed" if has_depth else "draft"
+                    proj.updated_at = now
+
+            db.commit()
+            return len(orphans)
+
+    def enqueue_image_depth_job(
+        self,
+        db: OrmSession,
+        *,
+        project_id: str,
+        owner_id: str,
+        media_asset_id: str | None,
+        model_id: str,
+        process_res: int,
+        requested_device: str = "cuda",
+        percentile_low: float = 1.0,
+        percentile_high: float = 99.0,
+        colorize_preview_colormap: str | None = None,
+        force_recompute: bool = False,
+    ) -> ProcessingJob:
+        """Validate request, persist a `queued` ProcessingJob, and submit to the bounded worker."""
+        self.start()
+
+        project = db.scalar(select(Project).where(Project.id == project_id))
+        if project is None:
+            raise AppError(status_code=404, code="PROJECT_NOT_FOUND", message="Project not found.")
+        if project.owner_id != owner_id:
+            raise AppError(
+                status_code=403,
+                code="FORBIDDEN",
+                message="You do not have permission to run inference on this project.",
+            )
+        if project.media_type != "image":
+            raise AppError(
+                status_code=422,
+                code="VALIDATION_ERROR",
+                message="Image depth jobs require an image project. Video inference arrives in Phase 6.",
+            )
+
+        if media_asset_id:
+            asset = db.scalar(
+                select(MediaAsset).where(
+                    MediaAsset.id == media_asset_id,
+                    MediaAsset.project_id == project.id,
+                )
+            )
+        else:
+            asset = db.scalar(
+                select(MediaAsset)
+                .where(MediaAsset.project_id == project.id)
+                .order_by(desc(MediaAsset.created_at))
+                .limit(1)
+            )
+
+        if asset is None:
+            raise AppError(
+                status_code=422,
+                code="MEDIA_NOT_FOUND",
+                message="Upload a source image to this project before generating depth.",
+            )
+
+        # Validate model/resolution/device upfront so invalid requests fail immediately (422 / 503)
+        try:
+            self._model_manager.validate_inference_params(
+                model_id=model_id,
+                process_res=process_res,
+                requested_device=requested_device,
+            )
+        except InferenceError as exc:
+            status_map = {
+                "VALIDATION_ERROR": 422,
+                "CUDA_UNAVAILABLE": 503,
+                "VRAM_EXHAUSTED": 507,
+            }
+            details = (
+                {"suggested_retry": exc.suggested_retry} if exc.suggested_retry else None
+            )
+            raise AppError(
+                status_code=status_map.get(exc.code, 400),
+                code=exc.code,
+                message=exc.message,
+                hint=exc.hint,
+                details=details,
+            ) from exc
+
+        if percentile_low < 0.0 or percentile_high > 100.0 or percentile_low >= percentile_high:
+            raise AppError(
+                status_code=422,
+                code="VALIDATION_ERROR",
+                message="Percentile bounds must satisfy 0 <= percentile_low < percentile_high <= 100.",
+            )
+
+        now = _utc_now()
+        job_id = str(uuid.uuid4())
+        params_dict = {
+            "model_id": model_id,
+            "process_res": process_res,
+            "device": requested_device,
+            "percentile_low": percentile_low,
+            "percentile_high": percentile_high,
+            "colorize_preview_colormap": colorize_preview_colormap,
+            "force_recompute": force_recompute,
+            "cache_hit": False,
+        }
+
+        job = ProcessingJob(
+            id=job_id,
+            project_id=project.id,
+            media_asset_id=asset.id,
+            owner_id=owner_id,
+            job_type="image_depth",
+            status="queued",
+            stage="queued",
+            progress_pct=0.0,
+            processed_frames=0,
+            total_frames=1,
+            params_json=json.dumps(params_dict),
+            created_at=now,
+            updated_at=now,
+        )
+        project.status = "processing"
+        project.updated_at = now
+
+        db.add(job)
+        db.commit()
+        db.refresh(job)
+
+        cancel_evt = threading.Event()
+        with self._cancel_lock:
+            self._cancel_events[job.id] = cancel_evt
+
+        try:
+            self._queue.put_nowait(job.id)
+        except queue.Full as exc:
+            job.status = "failed"
+            job.stage = "failed"
+            job.error_code = "QUEUE_FULL"
+            job.error_message = "Local GPU worker queue is full. Wait for active jobs to complete."
+            job.completed_at = _utc_now()
+            project.status = "failed"
+            db.commit()
+            with self._cancel_lock:
+                self._cancel_events.pop(job.id, None)
+            raise AppError(
+                status_code=429,
+                code="QUEUE_FULL",
+                message="Local GPU processing queue is full. Try again once active jobs finish.",
+            ) from exc
+
+        return job
+
+    def get_job_for_owner(
+        self,
+        db: OrmSession,
+        *,
+        job_id: str,
+        owner_id: str,
+    ) -> ProcessingJob:
+        """Fetch a ProcessingJob and enforce strict ownership."""
+        job = db.scalar(select(ProcessingJob).where(ProcessingJob.id == job_id))
+        if job is None:
+            raise AppError(status_code=404, code="JOB_NOT_FOUND", message="Processing job not found.")
+        if job.owner_id != owner_id:
+            raise AppError(
+                status_code=403,
+                code="FORBIDDEN",
+                message="You do not have permission to view this job.",
+            )
+        return job
+
+    def request_cancel(
+        self,
+        db: OrmSession,
+        *,
+        job_id: str,
+        owner_id: str,
+    ) -> ProcessingJob:
+        """Request cooperative cancellation of a queued or running job."""
+        job = self.get_job_for_owner(db, job_id=job_id, owner_id=owner_id)
+        if job.status in ("completed", "failed", "cancelled"):
+            return job
+
+        with self._cancel_lock:
+            evt = self._cancel_events.get(job.id)
+            if evt is None:
+                evt = threading.Event()
+                self._cancel_events[job.id] = evt
+            evt.set()
+
+        now = _utc_now()
+        if job.status == "queued":
+            job.status = "cancelled"
+            job.stage = "cancelled"
+            job.error_code = "JOB_CANCELLED"
+            job.error_message = "Cancelled before GPU execution started."
+            job.completed_at = now
+            job.updated_at = now
+            self._restore_project_status_after_abort(db, job.project_id, now)
+            db.commit()
+            db.refresh(job)
+        else:
+            job.stage = "cancelling"
+            job.updated_at = now
+            db.commit()
+            db.refresh(job)
+
+        return job
+
+    def _is_job_cancelled(self, job_id: str) -> bool:
+        with self._cancel_lock:
+            evt = self._cancel_events.get(job_id)
+            return bool(evt and evt.is_set())
+
+    def _set_job_stage(self, job_id: str, stage: str) -> None:
+        with self._session_factory() as db:
+            job = db.scalar(select(ProcessingJob).where(ProcessingJob.id == job_id))
+            if job is None or job.status not in ("queued", "running"):
+                return
+            if self._is_job_cancelled(job_id):
+                return
+            job.stage = stage
+            job.updated_at = _utc_now()
+            db.commit()
+
+    def _restore_project_status_after_abort(
+        self, db: OrmSession, project_id: str, now: datetime
+    ) -> None:
+        project = db.scalar(select(Project).where(Project.id == project_id))
+        if project is None:
+            return
+        has_depth = (
+            db.scalar(
+                select(DepthResult.id)
+                .where(DepthResult.project_id == project_id)
+                .limit(1)
+            )
+            is not None
+        )
+        project.status = "completed" if has_depth else "draft"
+        project.updated_at = now
+
+    def _worker_loop(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                job_id = self._queue.get(timeout=0.5)
+            except queue.Empty:
+                continue
+
+            if job_id is None:
+                self._queue.task_done()
+                break
+
+            try:
+                self._run_single_job(job_id)
+            finally:
+                with self._cancel_lock:
+                    self._cancel_events.pop(job_id, None)
+                self._queue.task_done()
+
+    def _try_reuse_cached_depth(
+        self,
+        db: OrmSession,
+        *,
+        owner_id: str,
+        project_id: str,
+        media_asset_id: str,
+        cache_signature: str,
+    ) -> DepthResult | None:
+        """Check whether an identical cached prediction already exists on disk."""
+        candidates = list(
+            db.scalars(
+                select(DepthResult)
+                .where(
+                    DepthResult.owner_id == owner_id,
+                    DepthResult.cache_signature == cache_signature,
+                )
+                .order_by(desc(DepthResult.created_at))
+            ).all()
+        )
+
+        for cand in candidates:
+            raw_path = self._storage.safe_resolve(self._storage.depth_cache_dir, cand.raw_cache_key)
+            norm16_path = (
+                self._storage.safe_resolve(self._storage.depth_cache_dir, cand.preview_16bit_key)
+                if cand.preview_16bit_key
+                else None
+            )
+            gray8_path = (
+                self._storage.safe_resolve(self._storage.depth_cache_dir, cand.preview_8bit_key)
+                if cand.preview_8bit_key
+                else None
+            )
+            if not raw_path.is_file() or not (norm16_path and norm16_path.is_file()):
+                continue
+
+            if cand.project_id == project_id and cand.media_asset_id == media_asset_id:
+                return cand
+
+            # Clone cached files into this project's cache namespace without rerunning CUDA
+            new_depth_id = str(uuid.uuid4())
+            proj_dir = self._storage.depth_cache_dir / project_id
+            proj_dir.mkdir(parents=True, exist_ok=True)
+
+            new_raw_key = f"{project_id}/{new_depth_id}_raw.npy"
+            shutil.copy2(raw_path, self._storage.depth_cache_dir / new_raw_key)
+
+            new_norm16_key = f"{project_id}/{new_depth_id}_norm16.png"
+            shutil.copy2(norm16_path, self._storage.depth_cache_dir / new_norm16_key)
+
+            new_gray8_key: str | None = None
+            if gray8_path and gray8_path.is_file():
+                new_gray8_key = f"{project_id}/{new_depth_id}_gray8.png"
+                shutil.copy2(gray8_path, self._storage.depth_cache_dir / new_gray8_key)
+
+            new_aux_key: str | None = None
+            if cand.confidence_key:
+                src_aux = self._storage.safe_resolve(
+                    self._storage.depth_cache_dir, cand.confidence_key
+                )
+                if src_aux.is_file():
+                    new_aux_key = f"{project_id}/{new_depth_id}_aux.npz"
+                    shutil.copy2(src_aux, self._storage.depth_cache_dir / new_aux_key)
+
+            now = _utc_now()
+            cloned = DepthResult(
+                id=new_depth_id,
+                project_id=project_id,
+                media_asset_id=media_asset_id,
+                owner_id=owner_id,
+                model_id=cand.model_id,
+                process_res=cand.process_res,
+                normalization_mode=cand.normalization_mode,
+                raw_cache_key=new_raw_key,
+                preview_16bit_key=new_norm16_key,
+                preview_8bit_key=new_gray8_key,
+                color_preview_key=None,
+                confidence_key=new_aux_key,
+                cache_signature=cache_signature,
+                device_type=cand.device_type,
+                width=cand.width,
+                height=cand.height,
+                min_depth=cand.min_depth,
+                max_depth=cand.max_depth,
+                inference_ms=0,
+                vram_peak_mb=cand.vram_peak_mb,
+                created_at=now,
+                updated_at=now,
+            )
+            db.add(cloned)
+            db.flush()
+            return cloned
+
+        return None
+
+    def _run_single_job(self, job_id: str) -> None:
+        self._storage.ensure_directories()
+
+        with self._session_factory() as db:
+            job = db.scalar(select(ProcessingJob).where(ProcessingJob.id == job_id))
+            if job is None or job.status != "queued":
+                return
+
+            if self._is_job_cancelled(job_id):
+                now = _utc_now()
+                job.status = "cancelled"
+                job.stage = "cancelled"
+                job.error_code = "JOB_CANCELLED"
+                job.error_message = "Inference cancelled by user."
+                job.completed_at = now
+                job.updated_at = now
+                self._restore_project_status_after_abort(db, job.project_id, now)
+                db.commit()
+                return
+
+            params: dict[str, Any] = json.loads(job.params_json or "{}")
+            project_id = job.project_id
+            owner_id = job.owner_id
+            media_asset_id = job.media_asset_id
+
+            asset = (
+                db.scalar(select(MediaAsset).where(MediaAsset.id == media_asset_id))
+                if media_asset_id
+                else None
+            )
+            if asset is None:
+                now = _utc_now()
+                job.status = "failed"
+                job.stage = "failed"
+                job.error_code = "MEDIA_NOT_FOUND"
+                job.error_message = "Source media asset no longer exists."
+                job.completed_at = now
+                job.updated_at = now
+                self._restore_project_status_after_abort(db, project_id, now)
+                db.commit()
+                return
+
+            source_path = self._storage.safe_resolve(self._storage.uploads_dir, asset.storage_key)
+            asset_id: str = asset.id
+            now = _utc_now()
+            job.status = "running"
+            job.stage = "validating_input"
+            job.started_at = now
+            job.updated_at = now
+            db.commit()
+
+        model_id = str(params.get("model_id", "depth-anything/DA3-BASE"))
+        process_res = int(params.get("process_res", 504))
+        requested_device = str(params.get("device", "cuda"))
+        percentile_low = float(params.get("percentile_low", 1.0))
+        percentile_high = float(params.get("percentile_high", 99.0))
+        colorize_preview = params.get("colorize_preview_colormap")
+        force_recompute = bool(params.get("force_recompute", False))
+
+        depth_id = str(uuid.uuid4())
+
+        try:
+            # Stage 1: Validate format, file size, dimensions & EXIF transpose
+            decoded = load_and_validate_source_image(
+                source_path,
+                max_upload_mb=self._settings.max_image_upload_mb,
+            )
+            if self._is_job_cancelled(job_id):
+                raise InferenceCancelledError()
+
+            # Stage 2: Check deterministic prediction cache
+            self._set_job_stage(job_id, "checking_cache")
+            cache_sig = compute_inference_cache_signature(
+                file_sha256=decoded.file_sha256,
+                model_id=model_id,
+                process_res=process_res,
+                device_type=requested_device,
+                percentile_low=percentile_low,
+                percentile_high=percentile_high,
+            )
+
+            if not force_recompute:
+                with self._session_factory() as db:
+                    cached = self._try_reuse_cached_depth(
+                        db,
+                        owner_id=owner_id,
+                        project_id=project_id,
+                        media_asset_id=asset_id,
+                        cache_signature=cache_sig,
+                    )
+                    if cached is not None:
+                        now = _utc_now()
+                        job_row = db.scalar(select(ProcessingJob).where(ProcessingJob.id == job_id))
+                        proj_row = db.scalar(select(Project).where(Project.id == project_id))
+                        if job_row is not None:
+                            params["cache_hit"] = True
+                            job_row.params_json = json.dumps(params)
+                            job_row.status = "completed"
+                            job_row.stage = "completed"
+                            job_row.progress_pct = 100.0
+                            job_row.processed_frames = 1
+                            job_row.result_depth_id = cached.id
+                            job_row.completed_at = now
+                            job_row.updated_at = now
+                        if proj_row is not None:
+                            proj_row.status = "completed"
+                            proj_row.updated_at = now
+                        db.commit()
+                        return
+
+            # Stages 3 & 4: Load / switch model & run Depth Anything 3 inference
+            prediction = self._model_manager.predict_image(
+                decoded.rgb_uint8,
+                model_id=model_id,
+                process_res=process_res,
+                requested_device=requested_device,
+                on_stage=lambda stg: self._set_job_stage(job_id, stg),
+                is_cancelled=lambda: self._is_job_cancelled(job_id),
+            )
+
+            if self._is_job_cancelled(job_id):
+                raise InferenceCancelledError()
+
+            # Stage 5: Sanitize raw output, compute proximity & write preview artifacts
+            self._set_job_stage(job_id, "postprocessing")
+            artifacts = save_depth_prediction_artifacts(
+                depth_cache_dir=self._storage.depth_cache_dir,
+                project_id=project_id,
+                depth_id=depth_id,
+                raw_depth_f32=prediction.depth_f32,
+                confidence_f32=prediction.confidence_f32,
+                sky_mask=prediction.sky_mask,
+                orig_width=decoded.width,
+                orig_height=decoded.height,
+                percentile_low=percentile_low,
+                percentile_high=percentile_high,
+                colorize_colormap=colorize_preview,
+            )
+
+            if self._is_job_cancelled(job_id):
+                _cleanup_partial_depth_files(self._storage, project_id, depth_id)
+                raise InferenceCancelledError()
+
+            # Stage 6: Persist DepthResult & finalize ProcessingJob in SQLite
+            self._set_job_stage(job_id, "saving_artifacts")
+            with self._session_factory() as db:
+                if self._is_job_cancelled(job_id):
+                    _cleanup_partial_depth_files(self._storage, project_id, depth_id)
+                    raise InferenceCancelledError()
+
+                now = _utc_now()
+                depth_record = DepthResult(
+                    id=depth_id,
+                    project_id=project_id,
+                    media_asset_id=asset_id,
+                    owner_id=owner_id,
+                    model_id=prediction.model_id,
+                    process_res=prediction.process_res,
+                    normalization_mode=artifacts.normalization_mode,
+                    raw_cache_key=artifacts.raw_cache_key,
+                    preview_16bit_key=artifacts.preview_16bit_key,
+                    preview_8bit_key=artifacts.preview_8bit_key,
+                    color_preview_key=artifacts.color_preview_key,
+                    confidence_key=artifacts.aux_key,
+                    cache_signature=cache_sig,
+                    device_type=prediction.device_used,
+                    width=artifacts.width,
+                    height=artifacts.height,
+                    min_depth=artifacts.min_depth,
+                    max_depth=artifacts.max_depth,
+                    inference_ms=prediction.inference_ms,
+                    vram_peak_mb=prediction.vram_allocated_peak_mb,
+                    created_at=now,
+                    updated_at=now,
+                )
+                db.add(depth_record)
+
+                job_row = db.scalar(select(ProcessingJob).where(ProcessingJob.id == job_id))
+                proj_row = db.scalar(select(Project).where(Project.id == project_id))
+                if job_row is not None:
+                    params["cache_hit"] = False
+                    params["model_load_ms"] = prediction.model_load_ms
+                    params["inference_ms"] = prediction.inference_ms
+                    params["vram_allocated_peak_mb"] = prediction.vram_allocated_peak_mb
+                    params["vram_reserved_peak_mb"] = prediction.vram_reserved_peak_mb
+                    job_row.params_json = json.dumps(params)
+                    job_row.status = "completed"
+                    job_row.stage = "completed"
+                    job_row.progress_pct = 100.0
+                    job_row.processed_frames = 1
+                    job_row.result_depth_id = depth_record.id
+                    job_row.completed_at = now
+                    job_row.updated_at = now
+
+                if proj_row is not None:
+                    proj_row.status = "completed"
+                    proj_row.updated_at = now
+
+                db.commit()
+
+        except InferenceCancelledError:
+            _cleanup_partial_depth_files(self._storage, project_id, depth_id)
+            with self._session_factory() as db:
+                now = _utc_now()
+                job_row = db.scalar(select(ProcessingJob).where(ProcessingJob.id == job_id))
+                if job_row is not None:
+                    job_row.status = "cancelled"
+                    job_row.stage = "cancelled"
+                    job_row.error_code = "JOB_CANCELLED"
+                    job_row.error_message = "Inference job cancelled by user."
+                    job_row.completed_at = now
+                    job_row.updated_at = now
+                self._restore_project_status_after_abort(db, project_id, now)
+                db.commit()
+
+        except InferenceError as exc:
+            _cleanup_partial_depth_files(self._storage, project_id, depth_id)
+            with self._session_factory() as db:
+                now = _utc_now()
+                job_row = db.scalar(select(ProcessingJob).where(ProcessingJob.id == job_id))
+                proj_row = db.scalar(select(Project).where(Project.id == project_id))
+                if job_row is not None:
+                    job_row.status = "failed"
+                    job_row.stage = "failed"
+                    job_row.error_code = exc.code
+                    job_row.error_message = exc.message
+                    if exc.suggested_retry is not None:
+                        job_row.suggestion_json = json.dumps(exc.suggested_retry)
+                    job_row.completed_at = now
+                    job_row.updated_at = now
+                if proj_row is not None:
+                    proj_row.status = "failed"
+                    proj_row.updated_at = now
+                db.commit()
+
+        except ImagePipelineError as exc:
+            _cleanup_partial_depth_files(self._storage, project_id, depth_id)
+            with self._session_factory() as db:
+                now = _utc_now()
+                job_row = db.scalar(select(ProcessingJob).where(ProcessingJob.id == job_id))
+                proj_row = db.scalar(select(Project).where(Project.id == project_id))
+                if job_row is not None:
+                    job_row.status = "failed"
+                    job_row.stage = "failed"
+                    job_row.error_code = exc.code
+                    job_row.error_message = exc.message
+                    job_row.completed_at = now
+                    job_row.updated_at = now
+                if proj_row is not None:
+                    proj_row.status = "failed"
+                    proj_row.updated_at = now
+                db.commit()
+
+        except Exception as exc:
+            _cleanup_partial_depth_files(self._storage, project_id, depth_id)
+            with self._session_factory() as db:
+                now = _utc_now()
+                job_row = db.scalar(select(ProcessingJob).where(ProcessingJob.id == job_id))
+                proj_row = db.scalar(select(Project).where(Project.id == project_id))
+                if job_row is not None:
+                    job_row.status = "failed"
+                    job_row.stage = "failed"
+                    job_row.error_code = "INTERNAL_ERROR"
+                    job_row.error_message = f"Unexpected processing failure: {exc}"
+                    job_row.completed_at = now
+                    job_row.updated_at = now
+                if proj_row is not None:
+                    proj_row.status = "failed"
+                    proj_row.updated_at = now
+                db.commit()
+
+
+_job_manager_lock = threading.Lock()
+_job_manager_instance: JobManager | None = None
+
+
+def get_job_manager() -> JobManager:
+    """Return active JobManager singleton."""
+    global _job_manager_instance
+    with _job_manager_lock:
+        if _job_manager_instance is None:
+            _job_manager_instance = JobManager()
+        return _job_manager_instance
+
+
+def set_job_manager_for_testing(manager: JobManager | None) -> None:
+    """Override or reset the JobManager singleton inside isolated test suites."""
+    global _job_manager_instance
+    with _job_manager_lock:
+        if _job_manager_instance is not None and _job_manager_instance is not manager:
+            _job_manager_instance.stop(timeout=2.0)
+        _job_manager_instance = manager

@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     # Application
     app_name: str = "Zepthify API"
     app_env: str = "development"
-    app_version: str = "0.2.0"
+    app_version: str = "0.3.0"
     debug: bool = True
     api_v1_prefix: str = "/api/v1"
 
@@ -60,7 +60,7 @@ class Settings(BaseSettings):
     # AI Inference (RTX 4050 6 GB VRAM budget)
     device: str = "cuda"
     allow_cpu_fallback: bool = True
-    default_da3_model: str = "depth-anything/DA3-SMALL"
+    default_da3_model: str = "depth-anything/DA3-BASE"
     allowed_da3_models: list[str] = Field(
         default_factory=lambda: [
             "depth-anything/DA3-SMALL",
@@ -71,6 +71,9 @@ class Settings(BaseSettings):
     single_resident_model: bool = True
     default_process_resolution: int = 504
     max_process_resolution_6gb: int = 1008
+    supported_process_resolutions: list[int] = Field(
+        default_factory=lambda: [378, 504, 644, 756, 896, 1008]
+    )
     video_chunk_size_small: int = 8
     video_chunk_size_base: int = 6
     video_chunk_size_mono_large: int = 2

@@ -1,17 +1,24 @@
 import type {
   AuthSessionResponse,
+  CreateImageExportInput,
   DepthResultRead,
   EditorSettingsRead,
   EditorSettingsUpdateInput,
   ExportListResponse,
+  ExportRecordRead,
+  GpuMemoryTelemetryRead,
   HealthResponse,
   MediaAssetRead,
+  ModelsCatalogResponse,
+  ProcessingJobRead,
   ProjectCreateInput,
   ProjectDetailRead,
   ProjectListResponse,
   ProjectQueryParams,
   ProjectRead,
   ProjectUpdateInput,
+  StartDepthJobInput,
+  SuggestedRetry,
 } from "@/types/api";
 
 const CONFIGURED_API_V1_URL =
@@ -22,12 +29,22 @@ let inMemoryCsrfToken: string | null = null;
 export class ApiClientError extends Error {
   readonly status: number;
   readonly code: string;
+  readonly hint: string | null;
+  readonly suggestedRetry: SuggestedRetry | null;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    hint: string | null = null,
+    suggestedRetry: SuggestedRetry | null = null
+  ) {
     super(message);
     this.name = "ApiClientError";
     this.status = status;
     this.code = code;
+    this.hint = hint;
+    this.suggestedRetry = suggestedRetry;
   }
 }
 
@@ -149,7 +166,13 @@ async function apiRequest<T>(
       typeof errObj?.message === "string"
         ? errObj.message
         : `Request failed with status ${response.status}.`;
-    throw new ApiClientError(response.status, code, message);
+    const hint = typeof errObj?.hint === "string" ? errObj.hint : null;
+    const suggestedRetry =
+      errObj?.details?.suggested_retry &&
+      typeof errObj.details.suggested_retry === "object"
+        ? (errObj.details.suggested_retry as SuggestedRetry)
+        : null;
+    throw new ApiClientError(response.status, code, message, hint, suggestedRetry);
   }
 
   return payload as T;
@@ -157,6 +180,16 @@ async function apiRequest<T>(
 
 export async function fetchBackendHealth(): Promise<HealthResponse> {
   return apiRequest<HealthResponse>("/health");
+}
+
+export async function fetchModelsCatalog(): Promise<ModelsCatalogResponse> {
+  return apiRequest<ModelsCatalogResponse>("/models");
+}
+
+export async function unloadResidentModel(): Promise<GpuMemoryTelemetryRead> {
+  return apiRequest<GpuMemoryTelemetryRead>("/models/unload", {
+    method: "POST",
+  });
 }
 
 export async function fetchCurrentSession(): Promise<AuthSessionResponse | null> {
@@ -302,6 +335,85 @@ export async function importProjectDepthMap(
       body: form,
     }
   );
+}
+
+export async function startProjectDepthJob(
+  projectId: string,
+  input: StartDepthJobInput
+): Promise<ProcessingJobRead> {
+  return apiRequest<ProcessingJobRead>(
+    `/projects/${encodeURIComponent(projectId)}/depth-jobs`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    }
+  );
+}
+
+export async function fetchJobStatus(jobId: string): Promise<ProcessingJobRead> {
+  return apiRequest<ProcessingJobRead>(`/jobs/${encodeURIComponent(jobId)}`);
+}
+
+export async function cancelProcessingJob(jobId: string): Promise<ProcessingJobRead> {
+  return apiRequest<ProcessingJobRead>(
+    `/jobs/${encodeURIComponent(jobId)}/cancel`,
+    {
+      method: "POST",
+    }
+  );
+}
+
+export function subscribeToJobEvents(
+  jobId: string,
+  onProgress: (job: ProcessingJobRead) => void,
+  onStreamError?: () => void
+): () => void {
+  const url = `${resolveApiV1Url()}/jobs/${encodeURIComponent(jobId)}/events`;
+  const source = new EventSource(url, { withCredentials: true });
+
+  const handleProgress = (evt: MessageEvent<string>) => {
+    try {
+      const parsed = JSON.parse(evt.data) as ProcessingJobRead;
+      onProgress(parsed);
+      if (
+        parsed.status === "completed" ||
+        parsed.status === "failed" ||
+        parsed.status === "cancelled"
+      ) {
+        source.close();
+      }
+    } catch {
+      // Ignore malformed heartbeat
+    }
+  };
+
+  source.addEventListener("progress", handleProgress as EventListener);
+  source.onerror = () => {
+    source.close();
+    onStreamError?.();
+  };
+
+  return () => {
+    source.removeEventListener("progress", handleProgress as EventListener);
+    source.close();
+  };
+}
+
+export async function createProjectImageExport(
+  projectId: string,
+  input: CreateImageExportInput
+): Promise<ExportRecordRead> {
+  return apiRequest<ExportRecordRead>(
+    `/projects/${encodeURIComponent(projectId)}/exports`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    }
+  );
+}
+
+export function getExportDownloadUrl(exportId: string): string {
+  return `${resolveApiV1Url()}/exports/${encodeURIComponent(exportId)}/download`;
 }
 
 export async function duplicateProject(projectId: string): Promise<ProjectRead> {

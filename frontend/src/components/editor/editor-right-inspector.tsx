@@ -2,8 +2,11 @@
 
 import { useQuery } from "@tanstack/react-query";
 import {
+  AlertTriangle,
+  CheckCircle2,
   ChevronDown,
   Cpu,
+  Loader2,
   Palette,
   Plus,
   RotateCcw,
@@ -19,30 +22,69 @@ import { fetchBackendHealth } from "@/lib/api/client";
 import { DEPTH_PALETTES, getPaletteCssGradient } from "@/lib/depth-luts";
 import { DEFAULT_ADJUSTMENTS, useEditorStore } from "@/stores/editor-store";
 import { cn } from "@/lib/utils";
-import type { DepthAdjustments } from "@/types/api";
+import type {
+  DepthAdjustments,
+  ProcessingJobRead,
+  ProjectMediaType,
+} from "@/types/api";
 
 const DA3_MODELS = [
   {
     id: "depth-anything/DA3-SMALL",
     tier: "Fast",
     name: "DA3-Small",
-    spec: "ViT-S · 80M · ~1.8 GB",
+    spec: "ViT-S · 80M · DualDPT",
+    maxRes: 1008,
+    isDefault: false,
   },
   {
     id: "depth-anything/DA3-BASE",
     tier: "Balanced",
     name: "DA3-Base",
-    spec: "ViT-B · 120M · ~2.6 GB",
+    spec: "ViT-B · 120M · Default",
+    maxRes: 1008,
+    isDefault: true,
   },
   {
     id: "depth-anything/DA3MONO-LARGE",
     tier: "High Quality",
     name: "DA3Mono-Large",
-    spec: "ViT-L · 335M · ~3.9 GB",
+    spec: "ViT-L · 335M · Monocular",
+    maxRes: 896,
+    isDefault: false,
   },
 ] as const;
 
 const PROCESS_RESOLUTIONS = [378, 504, 644, 756, 896, 1008] as const;
+
+function formatJobStageLabel(stage: string): string {
+  switch (stage) {
+    case "queued":
+      return "Queued for GPU Worker";
+    case "validating_input":
+      return "Validating & EXIF Orienting";
+    case "checking_cache":
+      return "Checking Prediction Cache";
+    case "loading_model":
+      return "Loading DA3 Checkpoint";
+    case "running_inference":
+      return "Running DA3 Inference";
+    case "postprocessing":
+      return "Normalizing & Rendering Previews";
+    case "saving_artifacts":
+      return "Saving Raw .npy & 16-Bit Cache";
+    case "cancelling":
+      return "Cancelling Job...";
+    case "completed":
+      return "Prediction Ready";
+    case "cancelled":
+      return "Cancelled";
+    case "failed":
+      return "Failed";
+    default:
+      return stage.replace(/_/g, " ");
+  }
+}
 
 function InspectorSection({
   title,
@@ -153,7 +195,27 @@ function PrecisionSlider({
   );
 }
 
-export function EditorRightInspector() {
+interface EditorRightInspectorProps {
+  projectMediaType: ProjectMediaType;
+  hasSourceMedia: boolean;
+  activeJob: ProcessingJobRead | null;
+  isStartingJob: boolean;
+  isCancellingJob: boolean;
+  jobErrorMessage: string | null;
+  onGenerateDepth: () => void;
+  onCancelJob: () => void;
+}
+
+export function EditorRightInspector({
+  projectMediaType,
+  hasSourceMedia,
+  activeJob,
+  isStartingJob,
+  isCancellingJob,
+  jobErrorMessage,
+  onGenerateDepth,
+  onCancelJob,
+}: EditorRightInspectorProps) {
   const adjustments = useEditorStore((s) => s.adjustments);
   const aiConfig = useEditorStore((s) => s.aiConfig);
   const presets = useEditorStore((s) => s.presets);
@@ -182,6 +244,20 @@ export function EditorRightInspector() {
     val: DepthAdjustments[K]
   ) => updateAdjustment(key, val);
 
+  const activeModelMeta =
+    DA3_MODELS.find((m) => m.id === aiConfig.selected_model_id) ?? DA3_MODELS[1];
+  const allowedResolutions = PROCESS_RESOLUTIONS.filter(
+    (r) => r <= activeModelMeta.maxRes
+  );
+
+  const isJobRunning =
+    activeJob?.status === "queued" || activeJob?.status === "running";
+  const canGenerate =
+    projectMediaType === "image" &&
+    hasSourceMedia &&
+    !isJobRunning &&
+    !isStartingJob;
+
   return (
     <aside
       aria-label="Inspector controls"
@@ -201,9 +277,16 @@ export function EditorRightInspector() {
                   key={model.id}
                   type="button"
                   aria-pressed={selected}
-                  onClick={() => setAiConfig({ selected_model_id: model.id })}
+                  disabled={isJobRunning}
+                  onClick={() => {
+                    const clampedRes = Math.min(aiConfig.process_res, model.maxRes);
+                    setAiConfig({
+                      selected_model_id: model.id,
+                      process_res: clampedRes,
+                    });
+                  }}
                   className={cn(
-                    "flex w-full items-center justify-between rounded-md border px-3 py-2 text-left transition-colors cursor-pointer",
+                    "flex w-full items-center justify-between rounded-md border px-3 py-2 text-left transition-colors cursor-pointer disabled:opacity-60",
                     selected
                       ? "border-z-accent bg-z-elevated"
                       : "border-z-border bg-z-bg hover:border-z-border-strong"
@@ -239,13 +322,14 @@ export function EditorRightInspector() {
             </label>
             <select
               id="inspector-res"
+              disabled={isJobRunning}
               value={aiConfig.process_res}
               onChange={(e) => setAiConfig({ process_res: Number(e.target.value) })}
-              className="h-8 w-full rounded border border-z-border bg-z-bg px-2 font-mono text-xs text-z-text-primary focus:border-z-accent focus:outline-none cursor-pointer"
+              className="h-8 w-full rounded border border-z-border bg-z-bg px-2 font-mono text-xs text-z-text-primary focus:border-z-accent focus:outline-none disabled:opacity-60 cursor-pointer"
             >
-              {PROCESS_RESOLUTIONS.map((res) => (
+              {allowedResolutions.map((res) => (
                 <option key={res} value={res}>
-                  {res}px
+                  {res}px{res === 504 ? " (Default)" : ""}
                 </option>
               ))}
             </select>
@@ -260,41 +344,61 @@ export function EditorRightInspector() {
             </label>
             <select
               id="inspector-device"
+              disabled={isJobRunning}
               value={aiConfig.preferred_device}
               onChange={(e) =>
                 setAiConfig({
                   preferred_device: e.target.value === "cpu" ? "cpu" : "cuda",
                 })
               }
-              className="h-8 w-full rounded border border-z-border bg-z-bg px-2 font-mono text-xs text-z-text-primary focus:border-z-accent focus:outline-none cursor-pointer"
+              className="h-8 w-full rounded border border-z-border bg-z-bg px-2 font-mono text-xs text-z-text-primary focus:border-z-accent focus:outline-none disabled:opacity-60 cursor-pointer"
             >
               <option value="cuda">
-                CUDA ({healthQuery.data?.runtime.cuda_available ? "RTX Ready" : "Auto"})
+                CUDA ({healthQuery.data?.runtime.cuda_available ? "RTX Ready" : "Unavailable"})
               </option>
               <option value="cpu">CPU Fallback</option>
             </select>
           </div>
         </div>
 
-        {/* Generate Depth Button & Honest Progress/Cancellation Slot */}
-        <div className="space-y-2 rounded-md border border-z-border bg-z-bg p-3">
+        {/* Generate Depth Button & Honest Stage-Based Progress/Cancellation */}
+        <div className="space-y-2.5 rounded-md border border-z-border bg-z-bg p-3">
           <div className="flex gap-2">
             <Button
               type="button"
               variant="primary"
               size="sm"
-              disabled
-              title="Local Depth Anything 3 inference worker connects in Phase 5"
+              disabled={!canGenerate}
+              onClick={onGenerateDepth}
+              title={
+                projectMediaType === "video"
+                  ? "Chunked video inference arrives in Phase 6"
+                  : !hasSourceMedia
+                    ? "Import a source image first"
+                    : "Run Depth Anything 3 inference"
+              }
               className="flex-1"
             >
-              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-              Generate Depth
+              {isStartingJob || isJobRunning ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  {isStartingJob ? "Queueing..." : "Inferring..."}
+                </>
+              ) : (
+                <>
+                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                  {projectMediaType === "video"
+                    ? "Video Depth (Phase 6)"
+                    : "Generate Depth"}
+                </>
+              )}
             </Button>
             <Button
               type="button"
               variant="secondary"
               size="icon"
-              disabled
+              disabled={!isJobRunning || isCancellingJob}
+              onClick={onCancelJob}
               title="Cancel running inference job"
               aria-label="Cancel running inference job"
               className="h-8 w-8 shrink-0"
@@ -303,19 +407,83 @@ export function EditorRightInspector() {
             </Button>
           </div>
 
-          <div className="space-y-1">
-            <div className="flex items-center justify-between font-mono text-[10px] text-z-text-muted">
-              <span>INFERENCE PIPELINE</span>
-              <Badge variant="outline" className="px-1.5 py-0 text-[9px]">
-                PHASE 5
-              </Badge>
+          {/* Honest Stage Telemetry (Indeterminate Bar During Single-Pass Forward) */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2 font-mono text-[10px]">
+              <span className="truncate uppercase text-z-text-secondary">
+                {activeJob
+                  ? formatJobStageLabel(activeJob.stage)
+                  : hasSourceMedia
+                    ? "Ready for Inference"
+                    : "Awaiting Source Media"}
+              </span>
+              {isJobRunning ? (
+                <Badge variant="accent" className="px-1.5 py-0 text-[9px]">
+                  ACTIVE
+                </Badge>
+              ) : activeJob?.status === "completed" ? (
+                <Badge variant="accent" className="px-1.5 py-0 text-[9px]">
+                  {activeJob.cache_hit ? "CACHE HIT" : "COMPLETED"}
+                </Badge>
+              ) : activeJob?.status === "failed" ? (
+                <Badge variant="error" className="px-1.5 py-0 text-[9px]">
+                  FAILED
+                </Badge>
+              ) : activeJob?.status === "cancelled" ? (
+                <Badge variant="outline" className="px-1.5 py-0 text-[9px]">
+                  CANCELLED
+                </Badge>
+              ) : (
+                <Badge variant="outline" className="px-1.5 py-0 text-[9px]">
+                  IDLE
+                </Badge>
+              )}
             </div>
-            <div className="h-1 w-full overflow-hidden rounded-full bg-z-elevated">
-              <div className="h-full w-0 bg-z-accent" />
+
+            <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-z-elevated">
+              {isJobRunning ? (
+                <div
+                  aria-label="Indeterminate stage-based inference activity"
+                  className="h-full w-2/5 animate-pulse rounded-full bg-z-accent"
+                />
+              ) : (
+                <div
+                  className={cn(
+                    "h-full transition-all duration-200",
+                    activeJob?.status === "completed"
+                      ? "w-full bg-z-accent"
+                      : activeJob?.status === "failed"
+                        ? "w-full bg-z-error"
+                        : "w-0 bg-z-accent"
+                  )}
+                />
+              )}
             </div>
-            <p className="text-[10px] leading-relaxed text-z-text-muted">
-              CUDA inference runs in Phase 5. Import a depth map or enable the labeled Dev Fixture in the left panel to test grading now.
-            </p>
+
+            {jobErrorMessage ? (
+              <div
+                role="alert"
+                className="flex items-start gap-1.5 rounded border border-z-error/40 bg-z-error/10 p-2 text-[11px] leading-snug text-z-error"
+              >
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{jobErrorMessage}</span>
+              </div>
+            ) : activeJob?.status === "completed" ? (
+              <p className="inline-flex items-center gap-1.5 text-[10px] leading-relaxed text-z-text-muted">
+                <CheckCircle2 className="h-3 w-3 shrink-0 text-z-accent" aria-hidden="true" />
+                <span>
+                  {activeJob.cache_hit
+                    ? "Loaded from local prediction cache. Adjusting sliders or colormaps never reruns GPU inference."
+                    : "Raw float32 prediction cached locally. Visual adjustments & colormaps update instantaneously."}
+                </span>
+              </p>
+            ) : (
+              <p className="text-[10px] leading-relaxed text-z-text-muted">
+                {projectMediaType === "video"
+                  ? "Video temporal chunking arrives in Phase 6. Image depth estimation is live."
+                  : "Single-model GPU lifecycle (batch size 1). Visual edits reuse cached predictions."}
+              </p>
+            )}
           </div>
         </div>
       </InspectorSection>

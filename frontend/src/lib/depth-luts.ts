@@ -154,44 +154,53 @@ export function getPaletteCssGradient(
   return `linear-gradient(to right, ${stops.join(", ")})`;
 }
 
-function applyBoxBlur1D(
+function applyGaussianBlurSeparable(
   src: Float32Array,
   width: number,
   height: number,
-  radius: number
+  sigma: number
 ): Float32Array {
-  const r = Math.max(1, Math.min(8, Math.round(radius)));
+  const s = Math.max(0.05, Math.min(12, sigma));
+  const radius = Math.max(1, Math.min(18, Math.ceil(s * 2.5)));
+  const kernelSize = radius * 2 + 1;
+  const kernel = new Float32Array(kernelSize);
+  const invTwoSigmaSq = 1 / (2 * s * s);
+  let kSum = 0;
+  for (let i = -radius; i <= radius; i++) {
+    const w = Math.exp(-(i * i) * invTwoSigmaSq);
+    kernel[i + radius] = w;
+    kSum += w;
+  }
+  for (let i = 0; i < kernelSize; i++) {
+    kernel[i] /= kSum;
+  }
+
   const temp = new Float32Array(src.length);
   const out = new Float32Array(src.length);
 
-  // Horizontal pass
+  // Horizontal pass (replicate border matching cv2.GaussianBlur BORDER_DEFAULT/REPLICATE)
   for (let y = 0; y < height; y++) {
     const rowOffset = y * width;
     for (let x = 0; x < width; x++) {
-      let sum = 0;
-      let count = 0;
-      const xStart = Math.max(0, x - r);
-      const xEnd = Math.min(width - 1, x + r);
-      for (let k = xStart; k <= xEnd; k++) {
-        sum += src[rowOffset + k];
-        count++;
+      let acc = 0;
+      for (let k = -radius; k <= radius; k++) {
+        const sx = Math.max(0, Math.min(width - 1, x + k));
+        acc += src[rowOffset + sx] * kernel[k + radius];
       }
-      temp[rowOffset + x] = sum / count;
+      temp[rowOffset + x] = acc;
     }
   }
 
   // Vertical pass
-  for (let x = 0; x < width; x++) {
-    for (let y = 0; y < height; y++) {
-      let sum = 0;
-      let count = 0;
-      const yStart = Math.max(0, y - r);
-      const yEnd = Math.min(height - 1, y + r);
-      for (let k = yStart; k <= yEnd; k++) {
-        sum += temp[k * width + x];
-        count++;
+  for (let y = 0; y < height; y++) {
+    const rowOffset = y * width;
+    for (let x = 0; x < width; x++) {
+      let acc = 0;
+      for (let k = -radius; k <= radius; k++) {
+        const sy = Math.max(0, Math.min(height - 1, y + k));
+        acc += temp[sy * width + x] * kernel[k + radius];
       }
-      out[y * width + x] = sum / count;
+      out[rowOffset + x] = acc;
     }
   }
 
@@ -299,7 +308,7 @@ export function renderGradedDepthToCanvas(
   }
 
   if (adj.gaussian_smoothing > 0.05) {
-    field = applyBoxBlur1D(field, width, height, adj.gaussian_smoothing);
+    field = applyGaussianBlurSeparable(field, width, height, adj.gaussian_smoothing);
   }
   if (adj.edge_refinement > 0.02) {
     field = applyEdgePreservingPass(field, width, height, adj.edge_refinement);

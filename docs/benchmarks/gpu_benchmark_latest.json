@@ -1,0 +1,760 @@
+{
+  "timestamp_utc": "2026-12-05T23:23:41Z",
+  "gpu": "NVIDIA GeForce RTX 4050 Laptop GPU",
+  "vram_total_mb": 6140,
+  "torch": "2.11.0+cu128",
+  "cuda_runtime": "12.8",
+  "python": "3.11.15",
+  "bf16_supported": true,
+  "runs_per_image": 4,
+  "results": [
+    {
+      "model": "DA3-SMALL",
+      "model_id": "depth-anything/DA3-SMALL",
+      "process_res": 504,
+      "status": "ok",
+      "precision": "bfloat16",
+      "model_load_ms": 6640,
+      "warmup_inference_ms": 1335,
+      "peak_allocated_mb": 257,
+      "peak_reserved_mb": 360,
+      "free_mb_before_load": 5080,
+      "free_mb_resident": 4762,
+      "free_mb_end_before_unload": 4688,
+      "total_mb": 6140,
+      "images": {
+        "landscape": {
+          "input_hw": [
+            768,
+            1376
+          ],
+          "output_depth_hw": [
+            280,
+            504
+          ],
+          "runs": 4,
+          "median_ms": 97,
+          "mean_ms": 121.2,
+          "min_ms": 91,
+          "max_ms": 200,
+          "peak_allocated_mb": 225,
+          "peak_reserved_mb": 288,
+          "free_mb_after": 4762
+        },
+        "portrait": {
+          "input_hw": [
+            1200,
+            900
+          ],
+          "output_depth_hw": [
+            504,
+            378
+          ],
+          "runs": 4,
+          "median_ms": 108,
+          "mean_ms": 134.5,
+          "min_ms": 100,
+          "max_ms": 222,
+          "peak_allocated_mb": 257,
+          "peak_reserved_mb": 360,
+          "free_mb_after": 4688
+        }
+      }
+    },
+    {
+      "model": "DA3-BASE",
+      "model_id": "depth-anything/DA3-BASE",
+      "process_res": 504,
+      "status": "ok",
+      "precision": "bfloat16",
+      "model_load_ms": 2236,
+      "warmup_inference_ms": 217,
+      "peak_allocated_mb": 749,
+      "peak_reserved_mb": 1004,
+      "free_mb_before_load": 5026,
+      "free_mb_resident": 4190,
+      "free_mb_end_before_unload": 4044,
+      "total_mb": 6140,
+      "images": {
+        "landscape": {
+          "input_hw": [
+            768,
+            1376
+          ],
+          "output_depth_hw": [
+            280,
+            504
+          ],
+          "runs": 4,
+          "median_ms": 116,
+          "mean_ms": 118.5,
+          "min_ms": 108,
+          "max_ms": 134,
+          "peak_allocated_mb": 693,
+          "peak_reserved_mb": 858,
+          "free_mb_after": 4190
+        },
+        "portrait": {
+          "input_hw": [
+            1200,
+            900
+          ],
+          "output_depth_hw": [
+            504,
+            378
+          ],
+          "runs": 4,
+          "median_ms": 148,
+          "mean_ms": 156.2,
+          "min_ms": 132,
+          "max_ms": 198,
+          "peak_allocated_mb": 749,
+          "peak_reserved_mb": 1004,
+          "free_mb_after": 4044
+        }
+      }
+    },
+    {
+      "model": "DA3MONO-LARGE",
+      "model_id": "depth-anything/DA3MONO-LARGE",
+      "process_res": 504,
+      "status": "ok",
+      "precision": "bfloat16",
+      "model_load_ms": 5529,
+      "warmup_inference_ms": 166,
+      "peak_allocated_mb": 1581,
+      "peak_reserved_mb": 1942,
+      "free_mb_before_load": 5026,
+      "free_mb_resident": 3380,
+      "free_mb_end_before_unload": 3106,
+      "total_mb": 6140,
+      "images": {
+        "landscape": {
+          "input_hw": [
+            768,
+            1376
+          ],
+          "output_depth_hw": [
+            280,
+            504
+          ],
+          "runs": 4,
+          "median_ms": 101,
+          "mean_ms": 100.8,
+          "min_ms": 98,
+          "max_ms": 103,
+          "peak_allocated_mb": 1449,
+          "peak_reserved_mb": 1668,
+          "free_mb_after": 3380
+        },
+        "portrait": {
+          "input_hw": [
+            1200,
+            900
+          ],
+          "output_depth_hw": [
+            504,
+            378
+          ],
+          "runs": 4,
+          "median_ms": 140,
+          "mean_ms": 137.8,
+          "min_ms": 132,
+          "max_ms": 140,
+          "peak_allocated_mb": 1581,
+          "peak_reserved_mb": 1942,
+          "free_mb_after": 3106
+        }
+      }
+    },
+    {
+      "model": "DA3-SMALL",
+      "model_id": "depth-anything/DA3-SMALL",
+      "process_res": 644,
+      "status": "ok",
+      "precision": "bfloat16",
+      "model_load_ms": 1182,
+      "warmup_inference_ms": 202,
+      "peak_allocated_mb": 328,
+      "peak_reserved_mb": 498,
+      "free_mb_before_load": 5026,
+      "free_mb_resident": 4670,
+      "free_mb_end_before_unload": 4550,
+      "total_mb": 6140,
+      "images": {
+        "landscape": {
+          "input_hw": [
+            768,
+            1376
+          ],
+          "output_depth_hw": [
+            364,
+            644
+          ],
+          "runs": 4,
+          "median_ms": 94,
+          "mean_ms": 95,
+          "min_ms": 91,
+          "max_ms": 100,
+          "peak_allocated_mb": 280,
+          "peak_reserved_mb": 378,
+          "free_mb_after": 4670
+        },
+        "portrait": {
+          "input_hw": [
+            1200,
+            900
+          ],
+          "output_depth_hw": [
+            644,
+            490
+          ],
+          "runs": 4,
+          "median_ms": 156,
+          "mean_ms": 160.2,
+          "min_ms": 106,
+          "max_ms": 223,
+          "peak_allocated_mb": 328,
+          "peak_reserved_mb": 498,
+          "free_mb_after": 4550
+        }
+      }
+    },
+    {
+      "model": "DA3-SMALL",
+      "model_id": "depth-anything/DA3-SMALL",
+      "process_res": 756,
+      "status": "ok",
+      "precision": "bfloat16",
+      "model_load_ms": 1891,
+      "warmup_inference_ms": 270,
+      "peak_allocated_mb": 397,
+      "peak_reserved_mb": 626,
+      "free_mb_before_load": 5026,
+      "free_mb_resident": 4584,
+      "free_mb_end_before_unload": 4422,
+      "total_mb": 6140,
+      "images": {
+        "landscape": {
+          "input_hw": [
+            768,
+            1376
+          ],
+          "output_depth_hw": [
+            420,
+            756
+          ],
+          "runs": 4,
+          "median_ms": 146,
+          "mean_ms": 159.8,
+          "min_ms": 142,
+          "max_ms": 205,
+          "peak_allocated_mb": 330,
+          "peak_reserved_mb": 464,
+          "free_mb_after": 4584
+        },
+        "portrait": {
+          "input_hw": [
+            1200,
+            900
+          ],
+          "output_depth_hw": [
+            756,
+            574
+          ],
+          "runs": 4,
+          "median_ms": 229,
+          "mean_ms": 235.5,
+          "min_ms": 220,
+          "max_ms": 264,
+          "peak_allocated_mb": 397,
+          "peak_reserved_mb": 626,
+          "free_mb_after": 4422
+        }
+      }
+    },
+    {
+      "model": "DA3-SMALL",
+      "model_id": "depth-anything/DA3-SMALL",
+      "process_res": 896,
+      "status": "ok",
+      "precision": "bfloat16",
+      "model_load_ms": 987,
+      "warmup_inference_ms": 190,
+      "peak_allocated_mb": 496,
+      "peak_reserved_mb": 826,
+      "free_mb_before_load": 5026,
+      "free_mb_resident": 4446,
+      "free_mb_end_before_unload": 4222,
+      "total_mb": 6140,
+      "images": {
+        "landscape": {
+          "input_hw": [
+            768,
+            1376
+          ],
+          "output_depth_hw": [
+            504,
+            896
+          ],
+          "runs": 4,
+          "median_ms": 153,
+          "mean_ms": 153,
+          "min_ms": 129,
+          "max_ms": 177,
+          "peak_allocated_mb": 409,
+          "peak_reserved_mb": 602,
+          "free_mb_after": 4446
+        },
+        "portrait": {
+          "input_hw": [
+            1200,
+            900
+          ],
+          "output_depth_hw": [
+            896,
+            672
+          ],
+          "runs": 4,
+          "median_ms": 150,
+          "mean_ms": 170,
+          "min_ms": 141,
+          "max_ms": 240,
+          "peak_allocated_mb": 496,
+          "peak_reserved_mb": 826,
+          "free_mb_after": 4222
+        }
+      }
+    },
+    {
+      "model": "DA3-SMALL",
+      "model_id": "depth-anything/DA3-SMALL",
+      "process_res": 1008,
+      "status": "ok",
+      "precision": "bfloat16",
+      "model_load_ms": 1040,
+      "warmup_inference_ms": 206,
+      "peak_allocated_mb": 595,
+      "peak_reserved_mb": 1014,
+      "free_mb_before_load": 5026,
+      "free_mb_resident": 4316,
+      "free_mb_end_before_unload": 4034,
+      "total_mb": 6140,
+      "images": {
+        "landscape": {
+          "input_hw": [
+            768,
+            1376
+          ],
+          "output_depth_hw": [
+            560,
+            1008
+          ],
+          "runs": 4,
+          "median_ms": 164,
+          "mean_ms": 168,
+          "min_ms": 144,
+          "max_ms": 199,
+          "peak_allocated_mb": 472,
+          "peak_reserved_mb": 732,
+          "free_mb_after": 4316
+        },
+        "portrait": {
+          "input_hw": [
+            1200,
+            900
+          ],
+          "output_depth_hw": [
+            1008,
+            756
+          ],
+          "runs": 4,
+          "median_ms": 212,
+          "mean_ms": 213,
+          "min_ms": 195,
+          "max_ms": 233,
+          "peak_allocated_mb": 595,
+          "peak_reserved_mb": 1014,
+          "free_mb_after": 4034
+        }
+      }
+    },
+    {
+      "model": "DA3-BASE",
+      "model_id": "depth-anything/DA3-BASE",
+      "process_res": 644,
+      "status": "ok",
+      "precision": "bfloat16",
+      "model_load_ms": 2346,
+      "warmup_inference_ms": 226,
+      "peak_allocated_mb": 897,
+      "peak_reserved_mb": 1284,
+      "free_mb_before_load": 5026,
+      "free_mb_resident": 3998,
+      "free_mb_end_before_unload": 3764,
+      "total_mb": 6140,
+      "images": {
+        "landscape": {
+          "input_hw": [
+            768,
+            1376
+          ],
+          "output_depth_hw": [
+            364,
+            644
+          ],
+          "runs": 4,
+          "median_ms": 156,
+          "mean_ms": 154.5,
+          "min_ms": 146,
+          "max_ms": 160,
+          "peak_allocated_mb": 801,
+          "peak_reserved_mb": 1050,
+          "free_mb_after": 3998
+        },
+        "portrait": {
+          "input_hw": [
+            1200,
+            900
+          ],
+          "output_depth_hw": [
+            644,
+            490
+          ],
+          "runs": 4,
+          "median_ms": 186,
+          "mean_ms": 203.2,
+          "min_ms": 176,
+          "max_ms": 265,
+          "peak_allocated_mb": 897,
+          "peak_reserved_mb": 1284,
+          "free_mb_after": 3764
+        }
+      }
+    },
+    {
+      "model": "DA3-BASE",
+      "model_id": "depth-anything/DA3-BASE",
+      "process_res": 756,
+      "status": "ok",
+      "precision": "bfloat16",
+      "model_load_ms": 2656,
+      "warmup_inference_ms": 251,
+      "peak_allocated_mb": 1030,
+      "peak_reserved_mb": 1586,
+      "free_mb_before_load": 5026,
+      "free_mb_resident": 3780,
+      "free_mb_end_before_unload": 3462,
+      "total_mb": 6140,
+      "images": {
+        "landscape": {
+          "input_hw": [
+            768,
+            1376
+          ],
+          "output_depth_hw": [
+            420,
+            756
+          ],
+          "runs": 4,
+          "median_ms": 162,
+          "mean_ms": 161.8,
+          "min_ms": 160,
+          "max_ms": 164,
+          "peak_allocated_mb": 896,
+          "peak_reserved_mb": 1268,
+          "free_mb_after": 3780
+        },
+        "portrait": {
+          "input_hw": [
+            1200,
+            900
+          ],
+          "output_depth_hw": [
+            756,
+            574
+          ],
+          "runs": 4,
+          "median_ms": 223,
+          "mean_ms": 232.8,
+          "min_ms": 206,
+          "max_ms": 279,
+          "peak_allocated_mb": 1030,
+          "peak_reserved_mb": 1586,
+          "free_mb_after": 3462
+        }
+      }
+    },
+    {
+      "model": "DA3-BASE",
+      "model_id": "depth-anything/DA3-BASE",
+      "process_res": 896,
+      "status": "ok",
+      "precision": "bfloat16",
+      "model_load_ms": 1995,
+      "warmup_inference_ms": 265,
+      "peak_allocated_mb": 1225,
+      "peak_reserved_mb": 1988,
+      "free_mb_before_load": 5026,
+      "free_mb_resident": 3504,
+      "free_mb_end_before_unload": 3060,
+      "total_mb": 6140,
+      "images": {
+        "landscape": {
+          "input_hw": [
+            768,
+            1376
+          ],
+          "output_depth_hw": [
+            504,
+            896
+          ],
+          "runs": 4,
+          "median_ms": 211,
+          "mean_ms": 210.5,
+          "min_ms": 207,
+          "max_ms": 213,
+          "peak_allocated_mb": 1053,
+          "peak_reserved_mb": 1544,
+          "free_mb_after": 3504
+        },
+        "portrait": {
+          "input_hw": [
+            1200,
+            900
+          ],
+          "output_depth_hw": [
+            896,
+            672
+          ],
+          "runs": 4,
+          "median_ms": 344,
+          "mean_ms": 338,
+          "min_ms": 299,
+          "max_ms": 365,
+          "peak_allocated_mb": 1225,
+          "peak_reserved_mb": 1988,
+          "free_mb_after": 3060
+        }
+      }
+    },
+    {
+      "model": "DA3-BASE",
+      "model_id": "depth-anything/DA3-BASE",
+      "process_res": 1008,
+      "status": "ok",
+      "precision": "bfloat16",
+      "model_load_ms": 2146,
+      "warmup_inference_ms": 292,
+      "peak_allocated_mb": 1407,
+      "peak_reserved_mb": 2340,
+      "free_mb_before_load": 5026,
+      "free_mb_resident": 3272,
+      "free_mb_end_before_unload": 2708,
+      "total_mb": 6140,
+      "images": {
+        "landscape": {
+          "input_hw": [
+            768,
+            1376
+          ],
+          "output_depth_hw": [
+            560,
+            1008
+          ],
+          "runs": 4,
+          "median_ms": 242,
+          "mean_ms": 243.2,
+          "min_ms": 242,
+          "max_ms": 246,
+          "peak_allocated_mb": 1179,
+          "peak_reserved_mb": 1776,
+          "free_mb_after": 3272
+        },
+        "portrait": {
+          "input_hw": [
+            1200,
+            900
+          ],
+          "output_depth_hw": [
+            1008,
+            756
+          ],
+          "runs": 4,
+          "median_ms": 353,
+          "mean_ms": 350,
+          "min_ms": 334,
+          "max_ms": 360,
+          "peak_allocated_mb": 1407,
+          "peak_reserved_mb": 2340,
+          "free_mb_after": 2708
+        }
+      }
+    },
+    {
+      "model": "DA3MONO-LARGE",
+      "model_id": "depth-anything/DA3MONO-LARGE",
+      "process_res": 644,
+      "status": "ok",
+      "precision": "bfloat16",
+      "model_load_ms": 4939,
+      "warmup_inference_ms": 163,
+      "peak_allocated_mb": 1647,
+      "peak_reserved_mb": 2110,
+      "free_mb_before_load": 5026,
+      "free_mb_resident": 3094,
+      "free_mb_end_before_unload": 2938,
+      "total_mb": 6140,
+      "images": {
+        "landscape": {
+          "input_hw": [
+            768,
+            1376
+          ],
+          "output_depth_hw": [
+            364,
+            644
+          ],
+          "runs": 4,
+          "median_ms": 150,
+          "mean_ms": 148.5,
+          "min_ms": 139,
+          "max_ms": 154,
+          "peak_allocated_mb": 1647,
+          "peak_reserved_mb": 1954,
+          "free_mb_after": 3094
+        },
+        "portrait": {
+          "input_hw": [
+            1200,
+            900
+          ],
+          "output_depth_hw": [
+            644,
+            490
+          ],
+          "runs": 4,
+          "median_ms": 183,
+          "mean_ms": 185.8,
+          "min_ms": 178,
+          "max_ms": 199,
+          "peak_allocated_mb": 1645,
+          "peak_reserved_mb": 2110,
+          "free_mb_after": 2938
+        }
+      }
+    },
+    {
+      "model": "DA3MONO-LARGE",
+      "model_id": "depth-anything/DA3MONO-LARGE",
+      "process_res": 756,
+      "status": "ok",
+      "precision": "bfloat16",
+      "model_load_ms": 3410,
+      "warmup_inference_ms": 194,
+      "peak_allocated_mb": 1781,
+      "peak_reserved_mb": 2312,
+      "free_mb_before_load": 5026,
+      "free_mb_resident": 3090,
+      "free_mb_end_before_unload": 2736,
+      "total_mb": 6140,
+      "images": {
+        "landscape": {
+          "input_hw": [
+            768,
+            1376
+          ],
+          "output_depth_hw": [
+            420,
+            756
+          ],
+          "runs": 4,
+          "median_ms": 193,
+          "mean_ms": 192.8,
+          "min_ms": 190,
+          "max_ms": 195,
+          "peak_allocated_mb": 1650,
+          "peak_reserved_mb": 1958,
+          "free_mb_after": 3090
+        },
+        "portrait": {
+          "input_hw": [
+            1200,
+            900
+          ],
+          "output_depth_hw": [
+            756,
+            574
+          ],
+          "runs": 4,
+          "median_ms": 278,
+          "mean_ms": 277.8,
+          "min_ms": 261,
+          "max_ms": 294,
+          "peak_allocated_mb": 1781,
+          "peak_reserved_mb": 2312,
+          "free_mb_after": 2736
+        }
+      }
+    },
+    {
+      "model": "DA3MONO-LARGE",
+      "model_id": "depth-anything/DA3MONO-LARGE",
+      "process_res": 896,
+      "status": "ok",
+      "precision": "bfloat16",
+      "model_load_ms": 3629,
+      "warmup_inference_ms": 263,
+      "peak_allocated_mb": 1970,
+      "peak_reserved_mb": 2724,
+      "free_mb_before_load": 5026,
+      "free_mb_resident": 2810,
+      "free_mb_end_before_unload": 2324,
+      "total_mb": 6140,
+      "images": {
+        "landscape": {
+          "input_hw": [
+            768,
+            1376
+          ],
+          "output_depth_hw": [
+            504,
+            896
+          ],
+          "runs": 4,
+          "median_ms": 269,
+          "mean_ms": 270.5,
+          "min_ms": 255,
+          "max_ms": 289,
+          "peak_allocated_mb": 1799,
+          "peak_reserved_mb": 2238,
+          "free_mb_after": 2810
+        },
+        "portrait": {
+          "input_hw": [
+            1200,
+            900
+          ],
+          "output_depth_hw": [
+            896,
+            672
+          ],
+          "runs": 4,
+          "median_ms": 380,
+          "mean_ms": 386.2,
+          "min_ms": 370,
+          "max_ms": 414,
+          "peak_allocated_mb": 1970,
+          "peak_reserved_mb": 2724,
+          "free_mb_after": 2324
+        }
+      }
+    },
+    {
+      "model": "DA3MONO-LARGE",
+      "model_id": "depth-anything/DA3MONO-LARGE",
+      "process_res": 1008,
+      "status": "skipped_unsupported_res"
+    }
+  ]
+}
