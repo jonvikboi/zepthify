@@ -1,19 +1,16 @@
 "use client";
 
-import { useState } from "react";
+import { useRouter } from "next/navigation";
 import { DepthGallerySection } from "@/components/landing/depth-gallery";
 import { FaqAndFooterSection } from "@/components/landing/faq-footer-section";
 import { FeaturesShowcase } from "@/components/landing/features-showcase";
 import { FloatingNavbar } from "@/components/landing/floating-navbar";
 import { HeroSection } from "@/components/landing/hero-section";
-import { StudioAccessDialogs } from "@/components/landing/studio-access-dialogs";
 import { TechnologySection } from "@/components/landing/technology-section";
 import { WorkflowSection } from "@/components/landing/workflow-section";
 
 export default function LandingPage() {
-  const [activeModal, setActiveModal] = useState<"signin" | "studio" | null>(
-    null
-  );
+  const router = useRouter();
 
   return (
     <div className="relative flex min-h-screen flex-col bg-z-bg text-z-text-primary">
@@ -26,26 +23,21 @@ export default function LandingPage() {
       </a>
 
       <FloatingNavbar
-        onSignInClick={() => setActiveModal("signin")}
-        onOpenStudioClick={() => setActiveModal("studio")}
+        onSignInClick={() => router.push("/login")}
+        onOpenStudioClick={() => router.push("/projects")}
       />
 
       <main id="main-content" className="flex-1">
-        <HeroSection onStartCreatingClick={() => setActiveModal("studio")} />
+        <HeroSection onStartCreatingClick={() => router.push("/projects")} />
         <FeaturesShowcase />
         <DepthGallerySection />
         <WorkflowSection />
         <TechnologySection />
         <FaqAndFooterSection
-          onStartCreatingClick={() => setActiveModal("studio")}
-          onOpenStudioClick={() => setActiveModal("studio")}
+          onStartCreatingClick={() => router.push("/projects")}
+          onOpenStudioClick={() => router.push("/projects")}
         />
       </main>
-
-      <StudioAccessDialogs
-        activeModal={activeModal}
-        onClose={() => setActiveModal(null)}
-      />
     </div>
   );
 }

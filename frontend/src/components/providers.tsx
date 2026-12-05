@@ -6,7 +6,13 @@ import { ScrollTrigger } from "gsap/ScrollTrigger";
 import { ReactLenis, useLenis } from "lenis/react";
 import { MotionConfig } from "motion/react";
 import { usePathname } from "next/navigation";
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import {
+  Suspense,
+  useEffect,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 
 if (typeof window !== "undefined") {
   gsap.registerPlugin(ScrollTrigger);
@@ -39,7 +45,7 @@ function LenisScrollTriggerSync() {
   return null;
 }
 
-export function AppProviders({ children }: { children: ReactNode }) {
+function LenisRouteGuard({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const prefersReducedMotion = useSyncExternalStore(
     subscribeReducedMotion,
@@ -47,6 +53,34 @@ export function AppProviders({ children }: { children: ReactNode }) {
     () => false
   );
 
+  // Disable Lenis inside studio/editor/workspace routes & when reduced motion is enabled
+  const disableLenis =
+    pathname?.startsWith("/studio") ||
+    pathname?.startsWith("/editor") ||
+    pathname?.startsWith("/projects") ||
+    prefersReducedMotion;
+
+  if (disableLenis) {
+    return <>{children}</>;
+  }
+
+  return (
+    <ReactLenis
+      root
+      options={{
+        lerp: 0.1,
+        duration: 1.15,
+        smoothWheel: true,
+        wheelMultiplier: 0.95,
+      }}
+    >
+      <LenisScrollTriggerSync />
+      {children}
+    </ReactLenis>
+  );
+}
+
+export function AppProviders({ children }: { children: ReactNode }) {
   const [queryClient] = useState(
     () =>
       new QueryClient({
@@ -60,29 +94,12 @@ export function AppProviders({ children }: { children: ReactNode }) {
       })
   );
 
-  // Per AGENTS.md & DESIGN_SYSTEM.md: disable Lenis inside /studio/* routes & when reduced motion is enabled
-  const disableLenis =
-    pathname?.startsWith("/studio") || prefersReducedMotion;
-
   return (
     <QueryClientProvider client={queryClient}>
       <MotionConfig reducedMotion="user">
-        {disableLenis ? (
-          children
-        ) : (
-          <ReactLenis
-            root
-            options={{
-              lerp: 0.1,
-              duration: 1.15,
-              smoothWheel: true,
-              wheelMultiplier: 0.95,
-            }}
-          >
-            <LenisScrollTriggerSync />
-            {children}
-          </ReactLenis>
-        )}
+        <Suspense fallback={<>{children}</>}>
+          <LenisRouteGuard>{children}</LenisRouteGuard>
+        </Suspense>
       </MotionConfig>
     </QueryClientProvider>
   );

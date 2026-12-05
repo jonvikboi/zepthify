@@ -1,18 +1,250 @@
-import type { HealthResponse } from "@/types/api";
+import type {
+  AuthSessionResponse,
+  ExportListResponse,
+  HealthResponse,
+  ProjectCreateInput,
+  ProjectDetailRead,
+  ProjectListResponse,
+  ProjectQueryParams,
+  ProjectRead,
+  ProjectUpdateInput,
+} from "@/types/api";
 
-const API_V1_URL =
-  process.env.NEXT_PUBLIC_API_V1_URL ?? "http://127.0.0.1:8000/api/v1";
+const CONFIGURED_API_V1_URL =
+  process.env.NEXT_PUBLIC_API_V1_URL ?? "http://localhost:8000/api/v1";
 
-export async function fetchBackendHealth(): Promise<HealthResponse> {
-  const response = await fetch(`${API_V1_URL}/health`, {
-    method: "GET",
-    headers: { Accept: "application/json" },
-    cache: "no-store",
-  });
+let inMemoryCsrfToken: string | null = null;
 
-  if (!response.ok) {
-    throw new Error(`Health check failed with status ${response.status}`);
+export class ApiClientError extends Error {
+  readonly status: number;
+  readonly code: string;
+
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.name = "ApiClientError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+/**
+ * Resolves the API v1 base URL while aligning localhost vs 127.0.0.1 in local
+ * development so SameSite=Lax HttpOnly cookies remain strictly same-site.
+ */
+export function resolveApiV1Url(): string {
+  if (typeof window === "undefined") {
+    return CONFIGURED_API_V1_URL;
   }
 
-  return (await response.json()) as HealthResponse;
+  try {
+    const parsed = new URL(CONFIGURED_API_V1_URL);
+    const pageHost = window.location.hostname;
+    const isLocalTarget =
+      parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1";
+    const isLocalPage = pageHost === "localhost" || pageHost === "127.0.0.1";
+    if (isLocalTarget && isLocalPage && parsed.hostname !== pageHost) {
+      parsed.hostname = pageHost;
+      return parsed.toString().replace(/\/$/, "");
+    }
+  } catch {
+    return CONFIGURED_API_V1_URL;
+  }
+
+  return CONFIGURED_API_V1_URL;
+}
+
+function readCsrfCookie(): string | null {
+  if (typeof document === "undefined") return null;
+  const match = document.cookie
+    .split("; ")
+    .find((row) => row.startsWith("zepthify_csrf="));
+  return match ? decodeURIComponent(match.split("=")[1] ?? "") : null;
+}
+
+export function setCsrfToken(token: string | null): void {
+  inMemoryCsrfToken = token;
+}
+
+function getActiveCsrfToken(): string | null {
+  return inMemoryCsrfToken ?? readCsrfCookie();
+}
+
+async function apiRequest<T>(
+  path: string,
+  options: RequestInit = {}
+): Promise<T> {
+  const url = `${resolveApiV1Url()}${path}`;
+  const method = (options.method ?? "GET").toUpperCase();
+  const headers = new Headers(options.headers);
+  headers.set("Accept", "application/json");
+
+  if (options.body !== undefined && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+
+  if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
+    const csrf = getActiveCsrfToken();
+    if (csrf) {
+      headers.set("X-CSRF-Token", csrf);
+    }
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      ...options,
+      method,
+      headers,
+      credentials: "include",
+      cache: "no-store",
+    });
+  } catch {
+    throw new ApiClientError(
+      0,
+      "NETWORK_ERROR",
+      "Unable to reach the local Zepthify backend. Ensure FastAPI is running on port 8000."
+    );
+  }
+
+  if (response.status === 204) {
+    return undefined as T;
+  }
+
+  const contentType = response.headers.get("content-type") ?? "";
+  const isJson = contentType.includes("application/json");
+  const payload = isJson ? await response.json() : null;
+
+  if (!response.ok) {
+    const errObj = payload?.error;
+    const code =
+      typeof errObj?.code === "string" ? errObj.code : `HTTP_${response.status}`;
+    const message =
+      typeof errObj?.message === "string"
+        ? errObj.message
+        : `Request failed with status ${response.status}.`;
+    throw new ApiClientError(response.status, code, message);
+  }
+
+  return payload as T;
+}
+
+export async function fetchBackendHealth(): Promise<HealthResponse> {
+  return apiRequest<HealthResponse>("/health");
+}
+
+export async function fetchCurrentSession(): Promise<AuthSessionResponse | null> {
+  try {
+    const data = await apiRequest<AuthSessionResponse>("/auth/me");
+    setCsrfToken(data.csrf_token);
+    return data;
+  } catch (err) {
+    if (err instanceof ApiClientError && err.status === 401) {
+      setCsrfToken(null);
+      return null;
+    }
+    throw err;
+  }
+}
+
+export async function registerAccount(input: {
+  email: string;
+  display_name: string;
+  password: string;
+}): Promise<AuthSessionResponse> {
+  const data = await apiRequest<AuthSessionResponse>("/auth/register", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+  setCsrfToken(data.csrf_token);
+  return data;
+}
+
+export async function loginAccount(input: {
+  email: string;
+  password: string;
+}): Promise<AuthSessionResponse> {
+  const data = await apiRequest<AuthSessionResponse>("/auth/login", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+  setCsrfToken(data.csrf_token);
+  return data;
+}
+
+export async function logoutAccount(): Promise<void> {
+  await apiRequest<{ ok: boolean }>("/auth/logout", {
+    method: "POST",
+  });
+  setCsrfToken(null);
+}
+
+export async function fetchProjects(
+  params: ProjectQueryParams = {}
+): Promise<ProjectListResponse> {
+  const searchParams = new URLSearchParams();
+  if (params.search && params.search.trim()) {
+    searchParams.set("search", params.search.trim());
+  }
+  if (params.media_type && params.media_type !== "all") {
+    searchParams.set("media_type", params.media_type);
+  }
+  if (params.status && params.status !== "all") {
+    searchParams.set("status", params.status);
+  }
+  if (params.favourite_only) {
+    searchParams.set("favourite_only", "true");
+  }
+  if (params.sort_by) {
+    searchParams.set("sort_by", params.sort_by);
+  }
+  if (params.sort_order) {
+    searchParams.set("sort_order", params.sort_order);
+  }
+
+  const query = searchParams.toString();
+  return apiRequest<ProjectListResponse>(
+    query ? `/projects?${query}` : "/projects"
+  );
+}
+
+export async function fetchProjectDetail(
+  projectId: string
+): Promise<ProjectDetailRead> {
+  return apiRequest<ProjectDetailRead>(`/projects/${encodeURIComponent(projectId)}`);
+}
+
+export async function createProject(
+  input: ProjectCreateInput
+): Promise<ProjectRead> {
+  return apiRequest<ProjectRead>("/projects", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function updateProject(
+  projectId: string,
+  input: ProjectUpdateInput
+): Promise<ProjectRead> {
+  return apiRequest<ProjectRead>(`/projects/${encodeURIComponent(projectId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function duplicateProject(projectId: string): Promise<ProjectRead> {
+  return apiRequest<ProjectRead>(
+    `/projects/${encodeURIComponent(projectId)}/duplicate`,
+    { method: "POST" }
+  );
+}
+
+export async function deleteProject(projectId: string): Promise<void> {
+  await apiRequest<void>(`/projects/${encodeURIComponent(projectId)}`, {
+    method: "DELETE",
+  });
+}
+
+export async function fetchExports(): Promise<ExportListResponse> {
+  return apiRequest<ExportListResponse>("/exports");
 }

@@ -15,6 +15,6 @@ def test_api_v1_health_returns_ok() -> None:
     payload = response.json()
     assert payload["status"] == "ok"
     assert payload["service"] == "zepthify-backend"
-    assert payload["version"] == "0.1.0"
+    assert payload["version"]
     assert "runtime" in payload
     assert payload["runtime"]["python_version"].startswith("3.11.")

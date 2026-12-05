@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     # Application
     app_name: str = "Zepthify API"
     app_env: str = "development"
-    app_version: str = "0.1.0"
+    app_version: str = "0.2.0"
     debug: bool = True
     api_v1_prefix: str = "/api/v1"
 
@@ -36,9 +36,14 @@ class Settings(BaseSettings):
         default_factory=lambda: ["http://localhost:3000", "http://127.0.0.1:3000"]
     )
 
-    # Security
+    # Security & Server-Managed Sessions
     secret_key: str = "change-me-in-local-env-zepthify-dev-secret-key-min-32-chars"
-    access_token_expire_minutes: int = 10080
+    session_cookie_name: str = "zepthify_session"
+    csrf_cookie_name: str = "zepthify_csrf"
+    session_ttl_hours: int = 168  # 7 days
+    session_cookie_secure: bool = False  # Set true in HTTPS production deployments
+    session_cookie_samesite: str = "lax"  # "lax" for same-site local/prod, "none" only with HTTPS cross-site
+    session_cookie_domain: str | None = None
 
     # Database
     database_url: str = f"sqlite:///{(DEFAULT_STORAGE_ROOT / 'db' / 'zepthify.db').as_posix()}"
