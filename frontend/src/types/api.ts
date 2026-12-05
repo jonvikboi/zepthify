@@ -21,9 +21,11 @@ export type DepthColormap =
   | "grayscale"
   | "grayscale-inverted"
   | "inferno"
-  | "turbo"
+  | "magma"
+  | "plasma"
   | "viridis"
-  | "magma";
+  | "turbo"
+  | "coolwarm";
 
 export interface DepthAdjustments {
   colormap: DepthColormap;
@@ -33,6 +35,24 @@ export interface DepthAdjustments {
   gamma: number;
   contrast: number;
   brightness: number;
+  percentile_norm: boolean;
+  gaussian_smoothing: number;
+  edge_refinement: number;
+}
+
+export interface SavedPreset {
+  id: string;
+  name: string;
+  colormap: DepthColormap;
+  invert: boolean;
+  near_clip: number;
+  far_clip: number;
+  gamma: number;
+  contrast: number;
+  brightness: number;
+  percentile_norm: boolean;
+  gaussian_smoothing: number;
+  edge_refinement: number;
 }
 
 export interface UserRead {
@@ -64,8 +84,30 @@ export interface EditorSettingsRead {
   contrast: number;
   brightness: number;
   edge_refinement: number;
+  gaussian_smoothing: number;
+  percentile_norm: boolean;
+  preferred_device: "cuda" | "cpu";
   temporal_smoothing: number;
+  presets: SavedPreset[];
   updated_at: string;
+}
+
+export interface EditorSettingsUpdateInput {
+  selected_model_id?: string;
+  process_res?: number;
+  colormap?: DepthColormap;
+  invert?: boolean;
+  near_clip?: number;
+  far_clip?: number;
+  gamma?: number;
+  contrast?: number;
+  brightness?: number;
+  edge_refinement?: number;
+  gaussian_smoothing?: number;
+  percentile_norm?: boolean;
+  preferred_device?: "cuda" | "cpu";
+  temporal_smoothing?: number;
+  presets?: SavedPreset[];
 }
 
 export interface MediaAssetRead {
@@ -78,9 +120,36 @@ export interface MediaAssetRead {
   width: number | null;
   height: number | null;
   duration_seconds: number | null;
-  fps: number | null;
+  fps: float | null;
   frame_count: number | null;
   created_at: string;
+}
+
+type float = number;
+
+export interface DepthResultRead {
+  id: string;
+  project_id: string;
+  media_asset_id: string;
+  model_id: string;
+  process_res: number;
+  normalization_mode: string;
+  inference_ms: number | null;
+  vram_peak_mb: number | null;
+  created_at: string;
+}
+
+export interface ProcessingJobRead {
+  id: string;
+  project_id: string;
+  job_type: string;
+  status: string;
+  stage: string;
+  progress_pct: number;
+  error_code: string | null;
+  error_message: string | null;
+  created_at: string;
+  completed_at: string | null;
 }
 
 export interface ProjectRead {
@@ -100,6 +169,8 @@ export interface ProjectRead {
 export interface ProjectDetailRead extends ProjectRead {
   editor_settings: EditorSettingsRead | null;
   media_assets: MediaAssetRead[];
+  depth_results: DepthResultRead[];
+  processing_jobs: ProcessingJobRead[];
 }
 
 export interface ProjectListResponse {

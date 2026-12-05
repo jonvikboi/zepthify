@@ -1,17 +1,20 @@
-"""Protected Projects, Media Authorization, and Exports List endpoints (/api/v1/*)."""
+"""Protected Projects, Media Upload/Streaming, Depth Import, Editor Settings, and Exports endpoints."""
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, File, Query, Response, UploadFile, status
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session as OrmSession
 
+from app.api.errors import AppError
 from app.auth.dependencies import get_current_user
 from app.core.config import Settings, get_settings
-from app.db.models import User
+from app.db.models import EditorSettings, User
 from app.db.session import get_db
 from app.projects.service import (
     MediaTypeFilter,
@@ -21,23 +24,41 @@ from app.projects.service import (
     create_project,
     delete_project,
     duplicate_project,
+    get_depth_result_for_owner,
     get_media_asset_for_owner,
     get_project_for_owner,
+    import_depth_map_result,
     list_project_media,
     list_projects,
     list_user_exports,
+    save_uploaded_media,
+    update_editor_settings,
     update_project,
 )
 from app.storage.manager import StorageManager
 
 projects_router = APIRouter(prefix="/projects", tags=["projects"])
 media_router = APIRouter(prefix="/media", tags=["media"])
+depth_router = APIRouter(prefix="/depth-results", tags=["depth"])
 exports_router = APIRouter(prefix="/exports", tags=["exports"])
 
 
-class EditorSettingsRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+class SavedPresetSchema(BaseModel):
+    id: str
+    name: str
+    colormap: str
+    invert: bool = False
+    near_clip: float = 0.0
+    far_clip: float = 1.0
+    gamma: float = 1.0
+    contrast: float = 1.0
+    brightness: float = 0.0
+    percentile_norm: bool = True
+    gaussian_smoothing: float = 0.0
+    edge_refinement: float = 0.0
 
+
+class EditorSettingsRead(BaseModel):
     id: str
     selected_model_id: str
     process_res: int
@@ -49,8 +70,60 @@ class EditorSettingsRead(BaseModel):
     contrast: float
     brightness: float
     edge_refinement: float
+    gaussian_smoothing: float
+    percentile_norm: bool
+    preferred_device: str
     temporal_smoothing: float
+    presets: list[SavedPresetSchema] = Field(default_factory=list)
     updated_at: datetime
+
+    @classmethod
+    def from_orm_row(cls, row: EditorSettings) -> EditorSettingsRead:
+        presets_raw: list[Any] = []
+        try:
+            parsed = json.loads(row.presets_json or "[]")
+            if isinstance(parsed, list):
+                presets_raw = parsed
+        except Exception:
+            presets_raw = []
+
+        return cls(
+            id=row.id,
+            selected_model_id=row.selected_model_id,
+            process_res=row.process_res,
+            colormap=row.colormap,
+            invert=row.invert,
+            near_clip=row.near_clip,
+            far_clip=row.far_clip,
+            gamma=row.gamma,
+            contrast=row.contrast,
+            brightness=row.brightness,
+            edge_refinement=row.edge_refinement,
+            gaussian_smoothing=row.gaussian_smoothing,
+            percentile_norm=row.percentile_norm,
+            preferred_device=row.preferred_device,
+            temporal_smoothing=row.temporal_smoothing,
+            presets=[SavedPresetSchema.model_validate(item) for item in presets_raw],
+            updated_at=row.updated_at,
+        )
+
+
+class EditorSettingsUpdateRequest(BaseModel):
+    selected_model_id: str | None = None
+    process_res: int | None = Field(default=None, ge=256, le=1008)
+    colormap: str | None = None
+    invert: bool | None = None
+    near_clip: float | None = Field(default=None, ge=0.0, le=1.0)
+    far_clip: float | None = Field(default=None, ge=0.0, le=1.0)
+    gamma: float | None = Field(default=None, ge=0.1, le=4.0)
+    contrast: float | None = Field(default=None, ge=0.1, le=3.0)
+    brightness: float | None = Field(default=None, ge=-1.0, le=1.0)
+    edge_refinement: float | None = Field(default=None, ge=0.0, le=1.0)
+    gaussian_smoothing: float | None = Field(default=None, ge=0.0, le=10.0)
+    percentile_norm: bool | None = None
+    preferred_device: Literal["cuda", "cpu"] | None = None
+    temporal_smoothing: float | None = Field(default=None, ge=0.0, le=1.0)
+    presets: list[SavedPresetSchema] | None = None
 
 
 class MediaAssetRead(BaseModel):
@@ -68,6 +141,35 @@ class MediaAssetRead(BaseModel):
     fps: float | None
     frame_count: int | None
     created_at: datetime
+
+
+class DepthResultRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    project_id: str
+    media_asset_id: str
+    model_id: str
+    process_res: int
+    normalization_mode: str
+    inference_ms: int | None
+    vram_peak_mb: int | None
+    created_at: datetime
+
+
+class ProcessingJobRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    project_id: str
+    job_type: str
+    status: str
+    stage: str
+    progress_pct: float
+    error_code: str | None
+    error_message: str | None
+    created_at: datetime
+    completed_at: datetime | None
 
 
 class ProjectRead(BaseModel):
@@ -89,6 +191,8 @@ class ProjectRead(BaseModel):
 class ProjectDetailRead(ProjectRead):
     editor_settings: EditorSettingsRead | None = None
     media_assets: list[MediaAssetRead] = Field(default_factory=list)
+    depth_results: list[DepthResultRead] = Field(default_factory=list)
+    processing_jobs: list[ProcessingJobRead] = Field(default_factory=list)
 
 
 class ProjectListResponse(BaseModel):
@@ -179,7 +283,7 @@ def post_project(
 @projects_router.get(
     "/{project_id}",
     response_model=ProjectDetailRead,
-    summary="Retrieve a single owned project with editor settings and media assets",
+    summary="Retrieve an owned project with editor settings, media assets, depth results, and history",
 )
 def get_project(
     project_id: str,
@@ -192,7 +296,20 @@ def get_project(
         owner_id=current_user.id,
         with_details=True,
     )
-    return ProjectDetailRead.model_validate(project)
+    base = ProjectRead.model_validate(project).model_dump()
+    return ProjectDetailRead(
+        **base,
+        editor_settings=(
+            EditorSettingsRead.from_orm_row(project.editor_settings)
+            if project.editor_settings
+            else None
+        ),
+        media_assets=[MediaAssetRead.model_validate(a) for a in project.media_assets],
+        depth_results=[DepthResultRead.model_validate(d) for d in project.depth_results],
+        processing_jobs=[
+            ProcessingJobRead.model_validate(j) for j in project.processing_jobs
+        ],
+    )
 
 
 @projects_router.patch(
@@ -216,6 +333,29 @@ def patch_project(
         status=payload.status,
     )
     return ProjectRead.model_validate(project)
+
+
+@projects_router.put(
+    "/{project_id}/settings",
+    response_model=EditorSettingsRead,
+    summary="Persist non-destructive editor settings and saved presets",
+)
+def put_project_settings(
+    project_id: str,
+    payload: EditorSettingsUpdateRequest,
+    current_user: User = Depends(get_current_user),
+    db: OrmSession = Depends(get_db),
+) -> EditorSettingsRead:
+    updates = payload.model_dump(exclude_none=True)
+    if "presets" in updates:
+        updates["presets"] = [p.model_dump() for p in (payload.presets or [])]
+    row = update_editor_settings(
+        db,
+        project_id=project_id,
+        owner_id=current_user.id,
+        updates=updates,
+    )
+    return EditorSettingsRead.from_orm_row(row)
 
 
 @projects_router.post(
@@ -267,6 +407,62 @@ def get_project_media(
     return [MediaAssetRead.model_validate(item) for item in assets]
 
 
+@projects_router.post(
+    "/{project_id}/media",
+    response_model=MediaAssetRead,
+    status_code=status.HTTP_201_CREATED,
+    summary="Upload or replace a local source image/video for an owned project",
+)
+async def upload_project_media(
+    project_id: str,
+    file: UploadFile = File(...),
+    replace: bool = Query(default=False),
+    current_user: User = Depends(get_current_user),
+    db: OrmSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> MediaAssetRead:
+    data = await file.read()
+    asset = save_uploaded_media(
+        db,
+        project_id=project_id,
+        owner_id=current_user.id,
+        filename=file.filename or "upload",
+        declared_mime=file.content_type,
+        file_bytes=data,
+        replace_existing=replace,
+        settings=settings,
+        storage=StorageManager(settings),
+    )
+    return MediaAssetRead.model_validate(asset)
+
+
+@projects_router.post(
+    "/{project_id}/depth-results/import",
+    response_model=DepthResultRead,
+    status_code=status.HTTP_201_CREATED,
+    summary="Import an existing external depth map image into the project",
+)
+async def post_import_depth_map(
+    project_id: str,
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+    db: OrmSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> DepthResultRead:
+    data = await file.read()
+    result = import_depth_map_result(
+        db,
+        project_id=project_id,
+        owner_id=current_user.id,
+        filename=file.filename or "depth.png",
+        declared_mime=file.content_type,
+        file_bytes=data,
+        settings=settings,
+        storage=StorageManager(settings),
+    )
+    return DepthResultRead.model_validate(result)
+
+
 @media_router.get(
     "/{media_id}",
     response_model=MediaAssetRead,
@@ -279,6 +475,81 @@ def get_media_metadata(
 ) -> MediaAssetRead:
     asset = get_media_asset_for_owner(db, media_id=media_id, owner_id=current_user.id)
     return MediaAssetRead.model_validate(asset)
+
+
+@media_router.get(
+    "/{media_id}/source",
+    summary="Stream an owned original source image or video (supports Range requests)",
+)
+def stream_media_source(
+    media_id: str,
+    current_user: User = Depends(get_current_user),
+    db: OrmSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> FileResponse:
+    asset = get_media_asset_for_owner(db, media_id=media_id, owner_id=current_user.id)
+    storage = StorageManager(settings)
+    path = storage.safe_resolve(storage.uploads_dir, asset.storage_key)
+    if not path.is_file():
+        raise AppError(
+            status_code=404,
+            code="MEDIA_NOT_FOUND",
+            message="Stored source file is missing from local storage.",
+        )
+    return FileResponse(path=path, media_type=asset.mime_type, filename=asset.original_filename)
+
+
+@media_router.get(
+    "/{media_id}/thumbnail",
+    summary="Stream an owned media asset thumbnail",
+)
+def stream_media_thumbnail(
+    media_id: str,
+    current_user: User = Depends(get_current_user),
+    db: OrmSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> FileResponse:
+    asset = get_media_asset_for_owner(db, media_id=media_id, owner_id=current_user.id)
+    if not asset.thumbnail_key:
+        raise AppError(
+            status_code=404,
+            code="MEDIA_NOT_FOUND",
+            message="Thumbnail unavailable for this asset.",
+        )
+    storage = StorageManager(settings)
+    path = storage.safe_resolve(storage.thumbnails_dir, asset.thumbnail_key)
+    if not path.is_file():
+        raise AppError(
+            status_code=404,
+            code="MEDIA_NOT_FOUND",
+            message="Thumbnail file is missing from local storage.",
+        )
+    return FileResponse(path=path, media_type="image/jpeg")
+
+
+@depth_router.get(
+    "/{depth_result_id}/preview",
+    summary="Stream an owned depth result image",
+)
+def stream_depth_preview(
+    depth_result_id: str,
+    current_user: User = Depends(get_current_user),
+    db: OrmSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> FileResponse:
+    record = get_depth_result_for_owner(
+        db, depth_result_id=depth_result_id, owner_id=current_user.id
+    )
+    key = record.preview_16bit_key or record.raw_cache_key
+    storage = StorageManager(settings)
+    path = storage.safe_resolve(storage.depth_cache_dir, key)
+    if not path.is_file():
+        raise AppError(
+            status_code=404,
+            code="DEPTH_RESULT_NOT_FOUND",
+            message="Depth file is missing from local cache.",
+        )
+    return FileResponse(path=path)
 
 
 @exports_router.get(

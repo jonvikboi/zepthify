@@ -88,6 +88,21 @@ class Settings(BaseSettings):
             return path_value.resolve()
         return (BACKEND_ROOT / path_value).resolve()
 
+    @property
+    def resolved_database_url(self) -> str:
+        """Resolve relative SQLite file URLs against BACKEND_ROOT regardless of process CWD."""
+        prefix = "sqlite:///"
+        if not self.database_url.startswith(prefix):
+            return self.database_url
+        raw_path = self.database_url[len(prefix) :]
+        if raw_path == ":memory:" or not raw_path:
+            return self.database_url
+        candidate = Path(raw_path)
+        if not candidate.is_absolute():
+            candidate = (BACKEND_ROOT / candidate).resolve()
+        candidate.parent.mkdir(parents=True, exist_ok=True)
+        return f"{prefix}{candidate.as_posix()}"
+
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:

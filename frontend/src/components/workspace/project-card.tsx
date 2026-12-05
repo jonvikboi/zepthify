@@ -11,6 +11,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { resolveApiAssetUrl } from "@/lib/api/client";
 import { cn } from "@/lib/utils";
 import type { ProjectRead, ProjectStatus } from "@/types/api";
 
@@ -60,11 +61,12 @@ interface ProjectThumbnailProps {
 }
 
 function ProjectThumbnail({ project, compact = false }: ProjectThumbnailProps) {
-  if (project.thumbnail_url) {
+  const thumbUrl = resolveApiAssetUrl(project.thumbnail_url);
+  if (thumbUrl) {
     return (
       /* eslint-disable-next-line @next/next/no-img-element */
       <img
-        src={project.thumbnail_url}
+        src={thumbUrl}
         alt={`${project.name} thumbnail`}
         className="h-full w-full object-cover"
       />

@@ -176,17 +176,26 @@ Duplicates an owned project (`"<name> (Copy)"`, reset to `draft`) along with its
 Deletes an owned project, cascading DB child rows (`media_assets`, `depth_results`, `editor_settings`, `processing_jobs`, `export_records`) and safely unlinking owned local media files.
 - **Response `204 No Content`**
 
-### `GET /api/v1/projects/{project_id}/media` & `GET /api/v1/media/{media_id}`
-Enforces strict ownership on private media records (`403 FORBIDDEN` for another user's resource).
+### `GET /api/v1/projects/{project_id}/media` & `POST /api/v1/projects/{project_id}/media`
+- `GET`: Lists media assets for an owned project (`403 FORBIDDEN` on cross-user access).
+- `POST` (`multipart/form-data`, `file`, optional query `replace=true`): Validates magic bytes (JPEG/PNG/WebP/TIFF/HEIC or MP4/MOV/WebM/MKV), extracts dimensions/duration/FPS, generates a JPEG thumbnail, and persists to `storage/uploads/` & `storage/thumbnails/`.
+
+### `GET /api/v1/media/{media_id}`, `/source`, `/thumbnail`
+- Streams metadata, original source file (supports HTTP `Range` for video scrubbing), or thumbnail with strict `owner_id == current_user.id` enforcement.
+
+### `POST /api/v1/projects/{project_id}/depth-results/import` & `GET /api/v1/depth-results/{depth_result_id}/preview`
+- Imports an external grayscale depth image into `storage/cache/depth/` (`model_id: "imported/user-depth-map"`) and streams it back for real-time 2D Canvas grading.
+
+### `PUT /api/v1/projects/{project_id}/settings`
+- Persists non-destructive `EditorSettings` (`selected_model_id`, `process_res`, `preferred_device`, `colormap`, `invert`, `near_clip`, `far_clip`, `gamma`, `contrast`, `brightness`, `percentile_norm`, `gaussian_smoothing`, `edge_refinement`, `presets`) into SQLite for autosave and `Ctrl+S`.
 
 ### `GET /api/v1/exports`
 Returns `{ "items": ExportRecordRead[], "total": number }` scoped to `current_user.id`.
 
 ---
 
-## 5. Planned Upcoming Endpoints (Phases 4–6)
+## 5. Planned Upcoming Endpoints (Phases 5–6)
 
 - **System & AI Models:** `GET /api/v1/system/capabilities`, `GET /api/v1/models`, `POST /api/v1/models/unload`
-- **Media Upload & Streaming:** `POST /api/v1/projects/{project_id}/media`, `GET /api/v1/media/{media_id}/source`, `GET /api/v1/media/{media_id}/thumbnail`, `DELETE /api/v1/media/{media_id}`
-- **Depth Estimation & 16-Bit Cache Streaming:** `POST /api/v1/media/{media_id}/depth-jobs`, `GET /api/v1/depth-maps/{depth_map_id}/raw-16bit`, `PUT /api/v1/projects/{project_id}/adjustments`
-- **Background Jobs & Export Downloads:** `GET /api/v1/jobs`, `GET /api/v1/jobs/{job_id}`, `POST /api/v1/jobs/{job_id}/cancel`, `POST /api/v1/exports`, `GET /api/v1/exports/{export_id}/download`
+- **Depth Anything 3 CUDA Jobs & Streaming:** `POST /api/v1/media/{media_id}/depth-jobs`, `GET /api/v1/depth-maps/{depth_map_id}/raw-16bit`
+- **Background Jobs & Export Rendering:** `GET /api/v1/jobs`, `GET /api/v1/jobs/{job_id}`, `POST /api/v1/jobs/{job_id}/cancel`, `POST /api/v1/exports`, `GET /api/v1/exports/{export_id}/download`

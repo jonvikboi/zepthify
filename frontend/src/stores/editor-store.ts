@@ -1,32 +1,417 @@
 import { create } from "zustand";
-import type { DepthAdjustments, DepthColormap } from "@/types/api";
+import type {
+  DepthAdjustments,
+  DepthColormap,
+  EditorSettingsRead,
+  SavedPreset,
+} from "@/types/api";
 
-interface EditorState {
-  adjustments: DepthAdjustments;
-  setColormap: (colormap: DepthColormap) => void;
-  toggleInvert: () => void;
-  resetAdjustments: () => void;
+export type ViewportMode = "original" | "depth" | "side-by-side" | "split";
+export type SaveStatus = "saved" | "saving" | "unsaved" | "error";
+
+export interface AiInferenceConfig {
+  selected_model_id: string;
+  process_res: number;
+  preferred_device: "cuda" | "cpu";
 }
 
-const DEFAULT_ADJUSTMENTS: DepthAdjustments = {
-  colormap: "inferno",
+interface EditorSnapshot {
+  adjustments: DepthAdjustments;
+  aiConfig: AiInferenceConfig;
+}
+
+export const DEFAULT_ADJUSTMENTS: DepthAdjustments = {
+  colormap: "grayscale",
   invert: false,
   near_clip: 0.0,
   far_clip: 1.0,
   gamma: 1.0,
   contrast: 1.0,
   brightness: 0.0,
+  percentile_norm: true,
+  gaussian_smoothing: 0.0,
+  edge_refinement: 0.0,
 };
 
-export const useEditorStore = create<EditorState>((set) => ({
-  adjustments: DEFAULT_ADJUSTMENTS,
-  setColormap: (colormap) =>
+export const DEFAULT_AI_CONFIG: AiInferenceConfig = {
+  selected_model_id: "depth-anything/DA3-SMALL",
+  process_res: 504,
+  preferred_device: "cuda",
+};
+
+const MAX_HISTORY = 60;
+
+interface EditorStoreState {
+  projectId: string | null;
+  adjustments: DepthAdjustments;
+  aiConfig: AiInferenceConfig;
+  presets: SavedPreset[];
+  past: EditorSnapshot[];
+  future: EditorSnapshot[];
+
+  // Save state
+  isDirty: boolean;
+  saveStatus: SaveStatus;
+
+  // Viewport controls
+  viewMode: ViewportMode;
+  zoom: number;
+  panX: number;
+  panY: number;
+  fitNonce: number;
+  splitPosition: number;
+  checkerboard: boolean;
+  activeDepthResultId: string | null;
+  useDevFixtureDepth: boolean;
+
+  // Video transport
+  isPlaying: boolean;
+  currentTime: number;
+  duration: number;
+  fps: number;
+  playbackRate: number;
+  trimStart: number;
+  trimEnd: number;
+
+  // Hydration & non-destructive mutations
+  hydrateFromServer: (
+    projectId: string,
+    settings: EditorSettingsRead | null,
+    latestDepthId: string | null
+  ) => void;
+  updateAdjustment: <K extends keyof DepthAdjustments>(
+    key: K,
+    value: DepthAdjustments[K]
+  ) => void;
+  resetAdjustment: <K extends keyof DepthAdjustments>(key: K) => void;
+  resetAllAdjustments: () => void;
+  setAiConfig: (partial: Partial<AiInferenceConfig>) => void;
+
+  // Undo / Redo
+  undo: () => void;
+  redo: () => void;
+
+  // Presets
+  saveCurrentAsPreset: (name: string) => void;
+  applyPreset: (preset: SavedPreset) => void;
+  deletePreset: (presetId: string) => void;
+
+  // Save status
+  setSaveStatus: (status: SaveStatus) => void;
+  markSaved: () => void;
+
+  // Viewport actions
+  setViewMode: (mode: ViewportMode) => void;
+  setZoom: (zoom: number) => void;
+  zoomIn: () => void;
+  zoomOut: () => void;
+  setPan: (x: number, y: number) => void;
+  fitToScreen: () => void;
+  actualSize: () => void;
+  setSplitPosition: (pct: number) => void;
+  toggleCheckerboard: () => void;
+  setActiveDepthResultId: (id: string | null) => void;
+  setUseDevFixtureDepth: (enabled: boolean) => void;
+
+  // Video actions
+  setVideoMeta: (duration: number, fps: number) => void;
+  setCurrentTime: (time: number) => void;
+  setIsPlaying: (playing: boolean) => void;
+  togglePlaying: () => void;
+  setPlaybackRate: (rate: number) => void;
+  setTrimRange: (start: number, end: number) => void;
+  stepFrames: (deltaFrames: number) => void;
+}
+
+function pushHistory(state: EditorStoreState): EditorSnapshot[] {
+  const snapshot: EditorSnapshot = {
+    adjustments: { ...state.adjustments },
+    aiConfig: { ...state.aiConfig },
+  };
+  const next = [...state.past, snapshot];
+  return next.length > MAX_HISTORY ? next.slice(next.length - MAX_HISTORY) : next;
+}
+
+function normalizeColormap(raw: string | undefined): DepthColormap {
+  const allowed: DepthColormap[] = [
+    "grayscale",
+    "grayscale-inverted",
+    "inferno",
+    "magma",
+    "plasma",
+    "viridis",
+    "turbo",
+    "coolwarm",
+  ];
+  return allowed.includes(raw as DepthColormap)
+    ? (raw as DepthColormap)
+    : "grayscale";
+}
+
+export const useEditorStore = create<EditorStoreState>((set) => ({
+  projectId: null,
+  adjustments: { ...DEFAULT_ADJUSTMENTS },
+  aiConfig: { ...DEFAULT_AI_CONFIG },
+  presets: [],
+  past: [],
+  future: [],
+
+  isDirty: false,
+  saveStatus: "saved",
+
+  viewMode: "original",
+  zoom: 1,
+  panX: 0,
+  panY: 0,
+  fitNonce: 0,
+  splitPosition: 50,
+  checkerboard: false,
+  activeDepthResultId: null,
+  useDevFixtureDepth: false,
+
+  isPlaying: false,
+  currentTime: 0,
+  duration: 0,
+  fps: 30,
+  playbackRate: 1,
+  trimStart: 0,
+  trimEnd: 0,
+
+  hydrateFromServer: (projectId, settings, latestDepthId) =>
+    set((state) => {
+      // Avoid overwriting unsaved edits on background refetches of the same project
+      if (state.projectId === projectId && state.isDirty) {
+        return {
+          activeDepthResultId: state.activeDepthResultId ?? latestDepthId,
+        };
+      }
+
+      const hydratedAdjustments: DepthAdjustments = settings
+        ? {
+            colormap: normalizeColormap(settings.colormap),
+            invert: settings.invert,
+            near_clip: settings.near_clip,
+            far_clip: settings.far_clip,
+            gamma: settings.gamma,
+            contrast: settings.contrast,
+            brightness: settings.brightness,
+            percentile_norm: settings.percentile_norm,
+            gaussian_smoothing: settings.gaussian_smoothing,
+            edge_refinement: settings.edge_refinement,
+          }
+        : { ...DEFAULT_ADJUSTMENTS };
+
+      const hydratedAi: AiInferenceConfig = settings
+        ? {
+            selected_model_id: settings.selected_model_id,
+            process_res: settings.process_res,
+            preferred_device:
+              settings.preferred_device === "cpu" ? "cpu" : "cuda",
+          }
+        : { ...DEFAULT_AI_CONFIG };
+
+      return {
+        projectId,
+        adjustments: hydratedAdjustments,
+        aiConfig: hydratedAi,
+        presets: settings?.presets ?? [],
+        past: [],
+        future: [],
+        isDirty: false,
+        saveStatus: "saved",
+        activeDepthResultId: latestDepthId,
+        viewMode: latestDepthId ? "split" : "original",
+        useDevFixtureDepth: false,
+        zoom: 1,
+        panX: 0,
+        panY: 0,
+      };
+    }),
+
+  updateAdjustment: (key, value) =>
+    set((state) => {
+      if (state.adjustments[key] === value) return state;
+      return {
+        past: pushHistory(state),
+        future: [],
+        adjustments: { ...state.adjustments, [key]: value },
+        isDirty: true,
+        saveStatus: "unsaved",
+      };
+    }),
+
+  resetAdjustment: (key) =>
+    set((state) => {
+      const def = DEFAULT_ADJUSTMENTS[key];
+      if (state.adjustments[key] === def) return state;
+      return {
+        past: pushHistory(state),
+        future: [],
+        adjustments: { ...state.adjustments, [key]: def },
+        isDirty: true,
+        saveStatus: "unsaved",
+      };
+    }),
+
+  resetAllAdjustments: () =>
     set((state) => ({
-      adjustments: { ...state.adjustments, colormap },
+      past: pushHistory(state),
+      future: [],
+      adjustments: { ...DEFAULT_ADJUSTMENTS },
+      isDirty: true,
+      saveStatus: "unsaved",
     })),
-  toggleInvert: () =>
+
+  setAiConfig: (partial) =>
     set((state) => ({
-      adjustments: { ...state.adjustments, invert: !state.adjustments.invert },
+      past: pushHistory(state),
+      future: [],
+      aiConfig: { ...state.aiConfig, ...partial },
+      isDirty: true,
+      saveStatus: "unsaved",
     })),
-  resetAdjustments: () => set({ adjustments: DEFAULT_ADJUSTMENTS }),
+
+  undo: () =>
+    set((state) => {
+      if (state.past.length === 0) return state;
+      const previous = state.past[state.past.length - 1];
+      const current: EditorSnapshot = {
+        adjustments: { ...state.adjustments },
+        aiConfig: { ...state.aiConfig },
+      };
+      return {
+        past: state.past.slice(0, -1),
+        future: [current, ...state.future].slice(0, MAX_HISTORY),
+        adjustments: previous.adjustments,
+        aiConfig: previous.aiConfig,
+        isDirty: true,
+        saveStatus: "unsaved",
+      };
+    }),
+
+  redo: () =>
+    set((state) => {
+      if (state.future.length === 0) return state;
+      const next = state.future[0];
+      const current: EditorSnapshot = {
+        adjustments: { ...state.adjustments },
+        aiConfig: { ...state.aiConfig },
+      };
+      return {
+        past: [...state.past, current].slice(-MAX_HISTORY),
+        future: state.future.slice(1),
+        adjustments: next.adjustments,
+        aiConfig: next.aiConfig,
+        isDirty: true,
+        saveStatus: "unsaved",
+      };
+    }),
+
+  saveCurrentAsPreset: (name) =>
+    set((state) => {
+      const cleaned = name.trim();
+      if (!cleaned) return state;
+      const preset: SavedPreset = {
+        id: `preset_${Date.now()}`,
+        name: cleaned,
+        ...state.adjustments,
+      };
+      return {
+        presets: [...state.presets, preset],
+        isDirty: true,
+        saveStatus: "unsaved",
+      };
+    }),
+
+  applyPreset: (preset) =>
+    set((state) => ({
+      past: pushHistory(state),
+      future: [],
+      adjustments: {
+        colormap: normalizeColormap(preset.colormap),
+        invert: preset.invert,
+        near_clip: preset.near_clip,
+        far_clip: preset.far_clip,
+        gamma: preset.gamma,
+        contrast: preset.contrast,
+        brightness: preset.brightness,
+        percentile_norm: preset.percentile_norm,
+        gaussian_smoothing: preset.gaussian_smoothing,
+        edge_refinement: preset.edge_refinement,
+      },
+      isDirty: true,
+      saveStatus: "unsaved",
+    })),
+
+  deletePreset: (presetId) =>
+    set((state) => ({
+      presets: state.presets.filter((p) => p.id !== presetId),
+      isDirty: true,
+      saveStatus: "unsaved",
+    })),
+
+  setSaveStatus: (saveStatus) => set({ saveStatus }),
+  markSaved: () => set({ isDirty: false, saveStatus: "saved" }),
+
+  setViewMode: (viewMode) => set({ viewMode }),
+  setZoom: (zoom) => set({ zoom: Math.max(0.2, Math.min(4, Number(zoom.toFixed(2)))) }),
+  zoomIn: () =>
+    set((state) => ({ zoom: Math.min(4, Number((state.zoom * 1.25).toFixed(2))) })),
+  zoomOut: () =>
+    set((state) => ({ zoom: Math.max(0.2, Number((state.zoom / 1.25).toFixed(2))) })),
+  setPan: (panX, panY) => set({ panX, panY }),
+  fitToScreen: () =>
+    set((state) => ({
+      zoom: 1,
+      panX: 0,
+      panY: 0,
+      fitNonce: state.fitNonce + 1,
+    })),
+  actualSize: () => set({ zoom: 1, panX: 0, panY: 0 }),
+  setSplitPosition: (pct) => set({ splitPosition: Math.max(4, Math.min(96, pct)) }),
+  toggleCheckerboard: () => set((state) => ({ checkerboard: !state.checkerboard })),
+  setActiveDepthResultId: (activeDepthResultId) => set({ activeDepthResultId }),
+  setUseDevFixtureDepth: (useDevFixtureDepth) =>
+    set((state) => ({
+      useDevFixtureDepth,
+      viewMode:
+        useDevFixtureDepth && state.viewMode === "original"
+          ? "split"
+          : !useDevFixtureDepth && !state.activeDepthResultId && state.viewMode !== "original"
+            ? "original"
+            : state.viewMode,
+    })),
+
+  setVideoMeta: (duration, fps) =>
+    set((state) => ({
+      duration,
+      fps: fps > 0 ? fps : 30,
+      trimStart: 0,
+      trimEnd: state.trimEnd > 0 && state.trimEnd <= duration ? state.trimEnd : duration,
+    })),
+  setCurrentTime: (currentTime) =>
+    set((state) => ({
+      currentTime: Math.max(0, Math.min(state.duration || currentTime, currentTime)),
+    })),
+  setIsPlaying: (isPlaying) => set({ isPlaying }),
+  togglePlaying: () => set((state) => ({ isPlaying: !state.isPlaying })),
+  setPlaybackRate: (playbackRate) => set({ playbackRate }),
+  setTrimRange: (trimStart, trimEnd) =>
+    set((state) => {
+      const clampedStart = Math.max(0, Math.min(trimStart, trimEnd - 0.1));
+      const clampedEnd = Math.min(
+        state.duration || trimEnd,
+        Math.max(trimEnd, clampedStart + 0.1)
+      );
+      return { trimStart: clampedStart, trimEnd: clampedEnd };
+    }),
+  stepFrames: (deltaFrames) =>
+    set((state) => {
+      const frameSec = 1 / (state.fps > 0 ? state.fps : 30);
+      const next = Math.max(
+        state.trimStart,
+        Math.min(state.trimEnd || state.duration, state.currentTime + deltaFrames * frameSec)
+      );
+      return { currentTime: next, isPlaying: false };
+    }),
 }));

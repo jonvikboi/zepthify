@@ -227,6 +227,10 @@ class EditorSettings(Base):
     contrast: Mapped[float] = mapped_column(Float, default=1.0, nullable=False)
     brightness: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     edge_refinement: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    gaussian_smoothing: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    percentile_norm: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    preferred_device: Mapped[str] = mapped_column(String(16), default="cuda", nullable=False)
+    presets_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
     temporal_smoothing: Mapped[float] = mapped_column(Float, default=0.25, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utc_now, nullable=False

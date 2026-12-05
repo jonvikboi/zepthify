@@ -1,7 +1,11 @@
 import type {
   AuthSessionResponse,
+  DepthResultRead,
+  EditorSettingsRead,
+  EditorSettingsUpdateInput,
   ExportListResponse,
   HealthResponse,
+  MediaAssetRead,
   ProjectCreateInput,
   ProjectDetailRead,
   ProjectListResponse,
@@ -53,6 +57,27 @@ export function resolveApiV1Url(): string {
   return CONFIGURED_API_V1_URL;
 }
 
+export function resolveApiOrigin(): string {
+  const v1 = resolveApiV1Url();
+  try {
+    const parsed = new URL(v1);
+    return parsed.origin;
+  } catch {
+    return "http://localhost:8000";
+  }
+}
+
+export function resolveApiAssetUrl(pathOrUrl: string | null | undefined): string | null {
+  if (!pathOrUrl) return null;
+  if (pathOrUrl.startsWith("http://") || pathOrUrl.startsWith("https://")) {
+    return pathOrUrl;
+  }
+  if (pathOrUrl.startsWith("/api/")) {
+    return `${resolveApiOrigin()}${pathOrUrl}`;
+  }
+  return pathOrUrl;
+}
+
 function readCsrfCookie(): string | null {
   if (typeof document === "undefined") return null;
   const match = document.cookie
@@ -78,7 +103,9 @@ async function apiRequest<T>(
   const headers = new Headers(options.headers);
   headers.set("Accept", "application/json");
 
-  if (options.body !== undefined && !headers.has("Content-Type")) {
+  const isFormData =
+    typeof FormData !== "undefined" && options.body instanceof FormData;
+  if (options.body !== undefined && !isFormData && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
 
@@ -230,6 +257,51 @@ export async function updateProject(
     method: "PATCH",
     body: JSON.stringify(input),
   });
+}
+
+export async function saveEditorSettings(
+  projectId: string,
+  input: EditorSettingsUpdateInput
+): Promise<EditorSettingsRead> {
+  return apiRequest<EditorSettingsRead>(
+    `/projects/${encodeURIComponent(projectId)}/settings`,
+    {
+      method: "PUT",
+      body: JSON.stringify(input),
+    }
+  );
+}
+
+export async function uploadProjectMedia(
+  projectId: string,
+  file: File,
+  replace = false
+): Promise<MediaAssetRead> {
+  const form = new FormData();
+  form.append("file", file);
+  const query = replace ? "?replace=true" : "";
+  return apiRequest<MediaAssetRead>(
+    `/projects/${encodeURIComponent(projectId)}/media${query}`,
+    {
+      method: "POST",
+      body: form,
+    }
+  );
+}
+
+export async function importProjectDepthMap(
+  projectId: string,
+  file: File
+): Promise<DepthResultRead> {
+  const form = new FormData();
+  form.append("file", file);
+  return apiRequest<DepthResultRead>(
+    `/projects/${encodeURIComponent(projectId)}/depth-results/import`,
+    {
+      method: "POST",
+      body: form,
+    }
+  );
 }
 
 export async function duplicateProject(projectId: string): Promise<ProjectRead> {
