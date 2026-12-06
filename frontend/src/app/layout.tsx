@@ -1,3 +1,4 @@
+import "@fontsource/anton";
 import "@fontsource-variable/space-grotesk";
 import "@fontsource-variable/jetbrains-mono";
 

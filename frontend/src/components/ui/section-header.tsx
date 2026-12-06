@@ -1,3 +1,4 @@
+import { TapeHeading, type TapeVariant } from "@/components/ui/tape-heading";
 import { cn } from "@/lib/utils";
 
 interface SectionHeaderProps {
@@ -6,8 +7,17 @@ interface SectionHeaderProps {
   title: string;
   description?: string;
   align?: "left" | "center";
+  tapeVariant?: TapeVariant;
   className?: string;
 }
+
+const INDEX_TO_VARIANT: Record<string, TapeVariant> = {
+  "01": "diagonal-up",
+  "02": "diagonal-down",
+  "03": "horizontal-cross",
+  "04": "diagonal-up",
+  "05": "diagonal-down",
+};
 
 export function SectionHeader({
   index,
@@ -15,12 +25,18 @@ export function SectionHeader({
   title,
   description,
   align = "left",
+  tapeVariant,
   className,
 }: SectionHeaderProps) {
+  const hasTrailingDot = title.endsWith(".");
+  const cleanTitle = hasTrailingDot ? title.slice(0, -1) : title;
+  const resolvedVariant =
+    tapeVariant ?? INDEX_TO_VARIANT[index] ?? "diagonal-up";
+
   return (
     <div
       className={cn(
-        "flex flex-col gap-4",
+        "flex flex-col gap-3",
         align === "center" && "items-center text-center",
         className
       )}
@@ -30,9 +46,15 @@ export function SectionHeader({
         <span aria-hidden="true" className="h-px w-6 bg-z-border" />
         <span>{eyebrow}</span>
       </div>
-      <h2 className="font-display text-[clamp(2rem,3.8vw,3.25rem)] font-medium leading-[1.04] tracking-[-0.03em] text-z-text-primary">
-        {title}
-      </h2>
+
+      <TapeHeading
+        text={cleanTitle}
+        accentPeriod={hasTrailingDot}
+        variant={resolvedVariant}
+        wrapperClassName={align === "left" ? "-ml-4 sm:-ml-6" : undefined}
+        className="text-[clamp(1.95rem,3.6vw,3.1rem)] font-semibold leading-[1.04] tracking-[-0.03em]"
+      />
+
       {description ? (
         <p
           className={cn(

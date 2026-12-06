@@ -17,6 +17,7 @@
   --z-error: #f87171;
 
   /* Typography Variables */
+  --font-cinema: "Anton", "Space Grotesk Variable", system-ui, sans-serif;
   --font-display: "Space Grotesk Variable", "Space Grotesk", system-ui, sans-serif;
   --font-sans: var(--font-geist-sans), "Geist", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
@@ -39,6 +40,7 @@
   --color-background: var(--z-bg);
   --color-foreground: var(--z-text-primary);
 
+  --font-cinema: var(--font-cinema);
   --font-display: var(--font-display);
   --font-sans: var(--font-sans);
   --font-mono: var(--font-mono);
@@ -93,6 +95,276 @@
     linear-gradient(to right, rgba(45, 45, 51, 0.28) 1px, transparent 1px),
     linear-gradient(to bottom, rgba(45, 45, 51, 0.28) 1px, transparent 1px);
   background-size: 72px 72px;
+}
+
+/* Optimized GPU-friendly optical focus-pull entrance (tight blur radius, zero persistent filter layer) */
+@keyframes z-focus-pull {
+  0% {
+    opacity: 0;
+    filter: blur(12px);
+    transform: translate3d(0, 10px, 0) scale(1.025);
+  }
+  70% {
+    opacity: 1;
+    filter: blur(2px);
+    transform: translate3d(0, 0, 0) scale(1.002);
+  }
+  100% {
+    opacity: 1;
+    filter: none;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.z-focus-pull {
+  animation: z-focus-pull 0.85s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.font-cinema {
+  font-family: var(--font-cinema);
+}
+
+/* Subtle matte studio tape grain (pure CSS gradient, zero canvas/SVG loop) */
+.z-tape-texture {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(255, 255, 255, 0.05) 0px,
+    rgba(255, 255, 255, 0.05) 2px,
+    transparent 2px,
+    transparent 6px
+  );
+}
+
+/* Smooth GPU-composited optical depth scanline sweep for Final CTA stage */
+@keyframes z-scan-sweep {
+  0% {
+    transform: translate3d(0, -10%, 0);
+    opacity: 0;
+  }
+  12% {
+    opacity: 0.9;
+  }
+  88% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translate3d(0, 110%, 0);
+    opacity: 0;
+  }
+}
+
+.z-scan-line {
+  animation: z-scan-sweep 5.5s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+  will-change: transform, opacity;
+}
+
+/* Initial off-screen position for intro staggered curtain bars before GSAP takes over */
+.z-curtain-bar {
+  transform: translate3d(0, 101%, 0);
+}
+
+/* Slow orbital shimmer for the interactive Hero brand aura */
+@keyframes z-aura-orbit {
+  0% {
+    transform: rotate(0deg) scale(1);
+  }
+  50% {
+    transform: rotate(180deg) scale(1.06);
+  }
+  100% {
+    transform: rotate(360deg) scale(1);
+  }
+}
+
+.z-aura-orbit {
+  animation: z-aura-orbit 9s linear infinite;
+}
+
+/* Smooth cursor-following outer-line border glow for landing page buttons */
+@layer components {
+  .z-btn-outline-glow,
+  .z-pill-outline-glow {
+    position: relative;
+    isolation: isolate;
+    --gx: 50%;
+    --gy: 50%;
+    --ga: 0;
+  }
+
+  /* Crisp 1.5px outer perimeter line tracking cursor smoothly */
+  .z-btn-outline-glow::before,
+  .z-pill-outline-glow::before {
+    content: "";
+    position: absolute;
+    inset: -1.5px;
+    border-radius: inherit;
+    padding: 1.5px;
+    pointer-events: none;
+    opacity: var(--ga);
+    transition: opacity 220ms ease-out;
+    background: radial-gradient(
+      135px circle at var(--gx) var(--gy),
+      #e6ffb8 0%,
+      #b5f36d 32%,
+      rgba(181, 243, 109, 0.35) 62%,
+      transparent 88%
+    );
+    -webkit-mask:
+      linear-gradient(#fff 0 0) content-box,
+      linear-gradient(#fff 0 0);
+    -webkit-mask-composite: xor;
+    mask:
+      linear-gradient(#fff 0 0) content-box,
+      linear-gradient(#fff 0 0);
+    mask-composite: exclude;
+  }
+
+  /* Soft outer halo diffused directly off the cursor-lit border arc */
+  .z-btn-outline-glow::after,
+  .z-pill-outline-glow::after {
+    content: "";
+    position: absolute;
+    inset: -3px;
+    border-radius: inherit;
+    padding: 3px;
+    pointer-events: none;
+    opacity: calc(var(--ga) * 0.85);
+    filter: blur(6px);
+    transition: opacity 240ms ease-out;
+    background: radial-gradient(
+      145px circle at var(--gx) var(--gy),
+      rgba(181, 243, 109, 0.95) 0%,
+      rgba(181, 243, 109, 0.45) 40%,
+      transparent 78%
+    );
+    -webkit-mask:
+      linear-gradient(#fff 0 0) content-box,
+      linear-gradient(#fff 0 0);
+    -webkit-mask-composite: xor;
+    mask:
+      linear-gradient(#fff 0 0) content-box,
+      linear-gradient(#fff 0 0);
+    mask-composite: exclude;
+  }
+
+  .z-pill-outline-glow::before {
+    background: radial-gradient(
+      95px circle at var(--gx) var(--gy),
+      #e6ffb8 0%,
+      #b5f36d 36%,
+      rgba(181, 243, 109, 0.28) 65%,
+      transparent 90%
+    );
+  }
+
+  .z-pill-outline-glow::after {
+    filter: blur(5px);
+    background: radial-gradient(
+      105px circle at var(--gx) var(--gy),
+      rgba(181, 243, 109, 0.8) 0%,
+      rgba(181, 243, 109, 0.34) 42%,
+      transparent 80%
+    );
+  }
+
+  /* Accessible keyboard focus fallback */
+  .z-btn-outline-glow:focus-visible::before,
+  .z-pill-outline-glow:focus-visible::before {
+    opacity: 1;
+    background: #b5f36d;
+  }
+}
+
+/* Hide native pointer exclusively on landing page when directional cursor is active */
+html.z-custom-cursor-active,
+html.z-custom-cursor-active * {
+  cursor: none !important;
+}
+
+html.z-custom-cursor-active input:not([type="button"]):not([type="submit"]),
+html.z-custom-cursor-active textarea,
+html.z-custom-cursor-active [contenteditable="true"] {
+  cursor: text !important;
+}
+
+/* Apple iOS 26 Liquid Glass capsule surface (high-saturation refraction + specular bevel rim) */
+@layer components {
+  .z-liquid-glass-pill {
+    position: relative;
+    isolation: isolate;
+    border-radius: 9999px;
+    background: linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.11) 0%,
+      rgba(22, 24, 29, 0.42) 32%,
+      rgba(12, 13, 16, 0.5) 72%,
+      rgba(181, 243, 109, 0.05) 100%
+    );
+    -webkit-backdrop-filter: blur(20px) saturate(210%) contrast(1.06) brightness(1.07);
+    backdrop-filter: blur(20px) saturate(210%) contrast(1.06) brightness(1.07);
+    box-shadow:
+      /* Crisp top specular glass lip */
+      inset 0 1px 0 0 rgba(255, 255, 255, 0.36),
+      inset 0 1.5px 6px 0 rgba(255, 255, 255, 0.11),
+      /* Subtle bottom internal reflection caustic */
+      inset 0 -1px 0 0 rgba(255, 255, 255, 0.14),
+      inset 0 -2px 8px 0 rgba(181, 243, 109, 0.08),
+      /* Deep floating ambient elevation */
+      0 18px 46px -10px rgba(0, 0, 0, 0.72),
+      0 4px 14px -2px rgba(0, 0, 0, 0.45);
+    --lg-x: 50%;
+    --lg-y: 0%;
+    --lg-on: 0;
+  }
+
+  /* Curved refractive prismatic bevel border around capsule perimeter */
+  .z-liquid-glass-pill::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 1.25px;
+    pointer-events: none;
+    background: linear-gradient(
+      135deg,
+      rgba(255, 255, 255, 0.56) 0%,
+      rgba(255, 255, 255, 0.16) 24%,
+      rgba(255, 255, 255, 0.05) 50%,
+      rgba(181, 243, 109, 0.22) 78%,
+      rgba(255, 255, 255, 0.38) 100%
+    );
+    -webkit-mask:
+      linear-gradient(#fff 0 0) content-box,
+      linear-gradient(#fff 0 0);
+    -webkit-mask-composite: xor;
+    mask:
+      linear-gradient(#fff 0 0) content-box,
+      linear-gradient(#fff 0 0);
+    mask-composite: exclude;
+  }
+
+  /* Dynamic pointer-following optical glass surface glint */
+  .z-liquid-glass-pill::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    opacity: var(--lg-on);
+    transition: opacity 320ms ease-out;
+    background: radial-gradient(
+      260px circle at var(--lg-x) var(--lg-y),
+      rgba(255, 255, 255, 0.16) 0%,
+      rgba(181, 243, 109, 0.06) 38%,
+      transparent 72%
+    );
+  }
+}
+
+/* Subtle tactile film-grain overlay for monumental dark footer */
+.z-film-grain {
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.35'/%3E%3C/svg%3E");
+  background-size: 180px 180px;
 }
 
 /* Respect reduced motion globally */
