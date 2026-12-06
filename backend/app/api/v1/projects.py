@@ -74,6 +74,10 @@ class EditorSettingsRead(BaseModel):
     percentile_norm: bool
     preferred_device: str
     temporal_smoothing: float
+    video_fps_mode: str = "original"
+    stabilization_mode: str = "stabilized"
+    trim_start: float = 0.0
+    trim_end: float = 0.0
     presets: list[SavedPresetSchema] = Field(default_factory=list)
     updated_at: datetime
 
@@ -103,6 +107,10 @@ class EditorSettingsRead(BaseModel):
             percentile_norm=row.percentile_norm,
             preferred_device=row.preferred_device,
             temporal_smoothing=row.temporal_smoothing,
+            video_fps_mode=getattr(row, "video_fps_mode", "original"),
+            stabilization_mode=getattr(row, "stabilization_mode", "stabilized"),
+            trim_start=getattr(row, "trim_start", 0.0),
+            trim_end=getattr(row, "trim_end", 0.0),
             presets=[SavedPresetSchema.model_validate(item) for item in presets_raw],
             updated_at=row.updated_at,
         )
@@ -122,7 +130,11 @@ class EditorSettingsUpdateRequest(BaseModel):
     gaussian_smoothing: float | None = Field(default=None, ge=0.0, le=10.0)
     percentile_norm: bool | None = None
     preferred_device: Literal["cuda", "cpu"] | None = None
-    temporal_smoothing: float | None = Field(default=None, ge=0.0, le=1.0)
+    temporal_smoothing: float | None = Field(default=None, ge=0.0, le=0.85)
+    video_fps_mode: Literal["original", "24", "15", "12"] | None = None
+    stabilization_mode: Literal["stabilized", "raw"] | None = None
+    trim_start: float | None = Field(default=None, ge=0.0, le=60.0)
+    trim_end: float | None = Field(default=None, ge=0.0, le=60.0)
     presets: list[SavedPresetSchema] | None = None
 
 
@@ -140,7 +152,34 @@ class MediaAssetRead(BaseModel):
     duration_seconds: float | None
     fps: float | None
     frame_count: int | None
+    video_codec: str | None = None
+    audio_codec: str | None = None
+    has_audio: bool = False
+    is_vfr: bool = False
+    has_strip: bool = False
     created_at: datetime
+
+    @classmethod
+    def from_orm_row(cls, row: Any) -> MediaAssetRead:
+        return cls(
+            id=row.id,
+            project_id=row.project_id,
+            media_type=row.media_type,
+            original_filename=row.original_filename,
+            mime_type=row.mime_type,
+            file_size_bytes=row.file_size_bytes,
+            width=row.width,
+            height=row.height,
+            duration_seconds=row.duration_seconds,
+            fps=row.fps,
+            frame_count=row.frame_count,
+            video_codec=getattr(row, "video_codec", None),
+            audio_codec=getattr(row, "audio_codec", None),
+            has_audio=bool(getattr(row, "has_audio", False)),
+            is_vfr=bool(getattr(row, "is_vfr", False)),
+            has_strip=bool(getattr(row, "strip_key", None)),
+            created_at=row.created_at,
+        )
 
 
 class DepthResultRead(BaseModel):
@@ -159,7 +198,14 @@ class DepthResultRead(BaseModel):
     max_depth: float | None = None
     inference_ms: int | None = None
     vram_peak_mb: int | None = None
+    frame_count: int | None = None
+    fps: float | None = None
+    duration_seconds: float | None = None
+    stabilization_mode: str | None = None
     has_color_preview: bool = False
+    has_video_preview: bool = False
+    has_raw_video_preview: bool = False
+    has_strip: bool = False
     created_at: datetime
 
     @classmethod
@@ -178,7 +224,14 @@ class DepthResultRead(BaseModel):
             max_depth=row.max_depth,
             inference_ms=row.inference_ms,
             vram_peak_mb=row.vram_peak_mb,
+            frame_count=getattr(row, "frame_count", None),
+            fps=getattr(row, "fps", None),
+            duration_seconds=getattr(row, "duration_seconds", None),
+            stabilization_mode=getattr(row, "stabilization_mode", None),
             has_color_preview=bool(getattr(row, "color_preview_key", None)),
+            has_video_preview=bool(getattr(row, "preview_video_key", None)),
+            has_raw_video_preview=bool(getattr(row, "preview_raw_video_key", None)),
+            has_strip=bool(getattr(row, "strip_key", None)),
             created_at=row.created_at,
         )
 
@@ -194,6 +247,8 @@ class ProcessingJobRead(BaseModel):
     stage: str
     progress_mode: Literal["indeterminate", "determinate"] = "indeterminate"
     progress_pct: float
+    processed_frames: int = 0
+    total_frames: int = 1
     cache_hit: bool = False
     result_depth_id: str | None = None
     error_code: str | None = None
@@ -235,6 +290,8 @@ class ProcessingJobRead(BaseModel):
             stage=row.stage,
             progress_mode=prog_mode,
             progress_pct=row.progress_pct,
+            processed_frames=int(getattr(row, "processed_frames", 0) or 0),
+            total_frames=max(1, int(getattr(row, "total_frames", 1) or 1)),
             cache_hit=cache_hit,
             result_depth_id=getattr(row, "result_depth_id", None),
             error_code=row.error_code,
@@ -378,7 +435,7 @@ def get_project(
             if project.editor_settings
             else None
         ),
-        media_assets=[MediaAssetRead.model_validate(a) for a in project.media_assets],
+        media_assets=[MediaAssetRead.from_orm_row(a) for a in project.media_assets],
         depth_results=[DepthResultRead.from_orm_row(d) for d in project.depth_results],
         processing_jobs=[
             ProcessingJobRead.from_orm_row(j) for j in project.processing_jobs
@@ -478,7 +535,7 @@ def get_project_media(
     db: OrmSession = Depends(get_db),
 ) -> list[MediaAssetRead]:
     assets = list_project_media(db, project_id=project_id, owner_id=current_user.id)
-    return [MediaAssetRead.model_validate(item) for item in assets]
+    return [MediaAssetRead.from_orm_row(item) for item in assets]
 
 
 @projects_router.post(
@@ -507,7 +564,7 @@ async def upload_project_media(
         settings=settings,
         storage=StorageManager(settings),
     )
-    return MediaAssetRead.model_validate(asset)
+    return MediaAssetRead.from_orm_row(asset)
 
 
 @projects_router.post(
@@ -567,7 +624,7 @@ def get_media_metadata(
     db: OrmSession = Depends(get_db),
 ) -> MediaAssetRead:
     asset = get_media_asset_for_owner(db, media_id=media_id, owner_id=current_user.id)
-    return MediaAssetRead.model_validate(asset)
+    return MediaAssetRead.from_orm_row(asset)
 
 
 @media_router.get(
@@ -616,6 +673,35 @@ def stream_media_thumbnail(
             status_code=404,
             code="MEDIA_NOT_FOUND",
             message="Thumbnail file is missing from local storage.",
+        )
+    return FileResponse(path=path, media_type="image/jpeg")
+
+
+@media_router.get(
+    "/{media_id}/strip",
+    summary="Stream an owned video timeline thumbnail strip JPEG",
+)
+def stream_media_strip(
+    media_id: str,
+    current_user: User = Depends(get_current_user),
+    db: OrmSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> FileResponse:
+    asset = get_media_asset_for_owner(db, media_id=media_id, owner_id=current_user.id)
+    key = asset.strip_key or asset.thumbnail_key
+    if not key:
+        raise AppError(
+            status_code=404,
+            code="MEDIA_NOT_FOUND",
+            message="Timeline filmstrip unavailable for this asset.",
+        )
+    storage = StorageManager(settings)
+    path = storage.safe_resolve(storage.thumbnails_dir, key)
+    if not path.is_file():
+        raise AppError(
+            status_code=404,
+            code="MEDIA_NOT_FOUND",
+            message="Timeline filmstrip file is missing from local storage.",
         )
     return FileResponse(path=path, media_type="image/jpeg")
 
@@ -669,6 +755,73 @@ def stream_depth_preview(
             message="Depth preview file is missing from local cache.",
         )
     return FileResponse(path=path)
+
+
+@depth_router.get(
+    "/{depth_result_id}/video-preview",
+    summary="Stream an owned grayscale H.264 video depth preview (stabilized or raw)",
+)
+def stream_depth_video_preview(
+    depth_result_id: str,
+    mode: Literal["stabilized", "raw"] = Query(default="stabilized"),
+    current_user: User = Depends(get_current_user),
+    db: OrmSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> FileResponse:
+    record = get_depth_result_for_owner(
+        db, depth_result_id=depth_result_id, owner_id=current_user.id
+    )
+    key = (
+        (record.preview_raw_video_key or record.preview_video_key)
+        if mode == "raw"
+        else (record.preview_video_key or record.preview_raw_video_key)
+    )
+    if not key:
+        raise AppError(
+            status_code=404,
+            code="DEPTH_RESULT_NOT_FOUND",
+            message="Video depth preview is not available for this result.",
+        )
+    storage = StorageManager(settings)
+    path = storage.safe_resolve(storage.depth_cache_dir, key)
+    if not path.is_file():
+        raise AppError(
+            status_code=404,
+            code="DEPTH_RESULT_NOT_FOUND",
+            message="Video depth preview file is missing from local cache.",
+        )
+    return FileResponse(path=path, media_type="video/mp4")
+
+
+@depth_router.get(
+    "/{depth_result_id}/strip",
+    summary="Stream an owned depth timeline filmstrip JPEG",
+)
+def stream_depth_strip(
+    depth_result_id: str,
+    current_user: User = Depends(get_current_user),
+    db: OrmSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> FileResponse:
+    record = get_depth_result_for_owner(
+        db, depth_result_id=depth_result_id, owner_id=current_user.id
+    )
+    key = record.strip_key or record.preview_8bit_key
+    if not key:
+        raise AppError(
+            status_code=404,
+            code="DEPTH_RESULT_NOT_FOUND",
+            message="Depth timeline strip unavailable for this result.",
+        )
+    storage = StorageManager(settings)
+    path = storage.safe_resolve(storage.depth_cache_dir, key)
+    if not path.is_file():
+        raise AppError(
+            status_code=404,
+            code="DEPTH_RESULT_NOT_FOUND",
+            message="Depth timeline strip file is missing from local cache.",
+        )
+    return FileResponse(path=path, media_type="image/jpeg")
 
 
 @exports_router.get(

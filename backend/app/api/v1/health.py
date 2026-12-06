@@ -21,6 +21,7 @@ class RuntimeInfo(BaseModel):
     vram_total_mb: int | None
     da3_package_available: bool
     ffmpeg_available: bool
+    ffprobe_available: bool = False
 
 
 class HealthResponse(BaseModel):

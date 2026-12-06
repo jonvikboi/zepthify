@@ -3,7 +3,10 @@ import type {
   DepthAdjustments,
   DepthColormap,
   EditorSettingsRead,
+  ProjectMediaType,
   SavedPreset,
+  VideoFpsMode,
+  VideoStabilizationMode,
 } from "@/types/api";
 
 export type ViewportMode = "original" | "depth" | "side-by-side" | "split";
@@ -13,6 +16,9 @@ export interface AiInferenceConfig {
   selected_model_id: string;
   process_res: number;
   preferred_device: "cuda" | "cpu";
+  video_fps_mode: VideoFpsMode;
+  stabilization_mode: VideoStabilizationMode;
+  temporal_smoothing: number;
 }
 
 interface EditorSnapshot {
@@ -37,6 +43,9 @@ export const DEFAULT_AI_CONFIG: AiInferenceConfig = {
   selected_model_id: "depth-anything/DA3-BASE",
   process_res: 504,
   preferred_device: "cuda",
+  video_fps_mode: "original",
+  stabilization_mode: "stabilized",
+  temporal_smoothing: 0.25,
 };
 
 const MAX_HISTORY = 60;
@@ -64,18 +73,21 @@ interface EditorStoreState {
   activeDepthResultId: string | null;
   useDevFixtureDepth: boolean;
 
-  // Video transport
+  // Video transport & timeline controls
   isPlaying: boolean;
+  isMuted: boolean;
   currentTime: number;
   duration: number;
   fps: number;
   playbackRate: number;
   trimStart: number;
   trimEnd: number;
+  timelineZoom: number;
 
   // Hydration & non-destructive mutations
   hydrateFromServer: (
     projectId: string,
+    mediaType: ProjectMediaType,
     settings: EditorSettingsRead | null,
     latestDepthId: string | null
   ) => void;
@@ -118,8 +130,11 @@ interface EditorStoreState {
   setCurrentTime: (time: number) => void;
   setIsPlaying: (playing: boolean) => void;
   togglePlaying: () => void;
+  setIsMuted: (muted: boolean) => void;
+  toggleMuted: () => void;
   setPlaybackRate: (rate: number) => void;
-  setTrimRange: (start: number, end: number) => void;
+  setTrimRange: (start: number, end: number, markDirty?: boolean) => void;
+  setTimelineZoom: (zoom: number) => void;
   stepFrames: (deltaFrames: number) => void;
 }
 
@@ -148,6 +163,14 @@ function normalizeColormap(raw: string | undefined): DepthColormap {
     : "grayscale";
 }
 
+function normalizeFpsMode(raw: string | undefined): VideoFpsMode {
+  const cleaned = (raw ?? "original").replace("fps", "");
+  if (cleaned === "24" || cleaned === "15" || cleaned === "12") {
+    return cleaned;
+  }
+  return "original";
+}
+
 export const useEditorStore = create<EditorStoreState>((set) => ({
   projectId: null,
   adjustments: { ...DEFAULT_ADJUSTMENTS },
@@ -170,21 +193,27 @@ export const useEditorStore = create<EditorStoreState>((set) => ({
   useDevFixtureDepth: false,
 
   isPlaying: false,
+  isMuted: false,
   currentTime: 0,
   duration: 0,
   fps: 30,
   playbackRate: 1,
   trimStart: 0,
   trimEnd: 0,
+  timelineZoom: 1,
 
-  hydrateFromServer: (projectId, settings, latestDepthId) =>
+  hydrateFromServer: (projectId, mediaType, settings, latestDepthId) =>
     set((state) => {
-      // Avoid overwriting unsaved edits on background refetches of the same project
       if (state.projectId === projectId && state.isDirty) {
         return {
           activeDepthResultId: state.activeDepthResultId ?? latestDepthId,
         };
       }
+
+      const defaultModelForType =
+        mediaType === "video"
+          ? "depth-anything/DA3-SMALL"
+          : "depth-anything/DA3-BASE";
 
       const hydratedAdjustments: DepthAdjustments = settings
         ? {
@@ -203,12 +232,22 @@ export const useEditorStore = create<EditorStoreState>((set) => ({
 
       const hydratedAi: AiInferenceConfig = settings
         ? {
-            selected_model_id: settings.selected_model_id,
-            process_res: settings.process_res,
+            selected_model_id: settings.selected_model_id || defaultModelForType,
+            process_res: settings.process_res || 504,
             preferred_device:
               settings.preferred_device === "cpu" ? "cpu" : "cuda",
+            video_fps_mode: normalizeFpsMode(settings.video_fps_mode),
+            stabilization_mode:
+              settings.stabilization_mode === "raw" ? "raw" : "stabilized",
+            temporal_smoothing:
+              typeof settings.temporal_smoothing === "number"
+                ? settings.temporal_smoothing
+                : 0.25,
           }
-        : { ...DEFAULT_AI_CONFIG };
+        : {
+            ...DEFAULT_AI_CONFIG,
+            selected_model_id: defaultModelForType,
+          };
 
       return {
         projectId,
@@ -225,6 +264,9 @@ export const useEditorStore = create<EditorStoreState>((set) => ({
         zoom: 1,
         panX: 0,
         panY: 0,
+        isPlaying: false,
+        trimStart: settings?.trim_start ?? 0,
+        trimEnd: settings?.trim_end ?? 0,
       };
     }),
 
@@ -386,8 +428,11 @@ export const useEditorStore = create<EditorStoreState>((set) => ({
     set((state) => ({
       duration,
       fps: fps > 0 ? fps : 30,
-      trimStart: 0,
-      trimEnd: state.trimEnd > 0 && state.trimEnd <= duration ? state.trimEnd : duration,
+      trimStart: state.trimStart >= 0 && state.trimStart < duration ? state.trimStart : 0,
+      trimEnd:
+        state.trimEnd > 0.05 && state.trimEnd <= duration + 0.05
+          ? Math.min(duration, state.trimEnd)
+          : duration,
     })),
   setCurrentTime: (currentTime) =>
     set((state) => ({
@@ -395,22 +440,30 @@ export const useEditorStore = create<EditorStoreState>((set) => ({
     })),
   setIsPlaying: (isPlaying) => set({ isPlaying }),
   togglePlaying: () => set((state) => ({ isPlaying: !state.isPlaying })),
+  setIsMuted: (isMuted) => set({ isMuted }),
+  toggleMuted: () => set((state) => ({ isMuted: !state.isMuted })),
   setPlaybackRate: (playbackRate) => set({ playbackRate }),
-  setTrimRange: (trimStart, trimEnd) =>
+  setTrimRange: (trimStart, trimEnd, markDirty = true) =>
     set((state) => {
-      const clampedStart = Math.max(0, Math.min(trimStart, trimEnd - 0.1));
-      const clampedEnd = Math.min(
-        state.duration || trimEnd,
-        Math.max(trimEnd, clampedStart + 0.1)
-      );
-      return { trimStart: clampedStart, trimEnd: clampedEnd };
+      const maxDur = state.duration > 0 ? state.duration : Math.max(trimEnd, 0.1);
+      const clampedStart = Math.max(0, Math.min(trimStart, maxDur - 0.08));
+      const clampedEnd = Math.min(maxDur, Math.max(trimEnd, clampedStart + 0.08));
+      return {
+        trimStart: Number(clampedStart.toFixed(3)),
+        trimEnd: Number(clampedEnd.toFixed(3)),
+        isDirty: markDirty ? true : state.isDirty,
+        saveStatus: markDirty ? "unsaved" : state.saveStatus,
+      };
     }),
+  setTimelineZoom: (timelineZoom) =>
+    set({ timelineZoom: Math.max(1, Math.min(8, Number(timelineZoom.toFixed(2)))) }),
   stepFrames: (deltaFrames) =>
     set((state) => {
       const frameSec = 1 / (state.fps > 0 ? state.fps : 30);
+      const maxBound = state.trimEnd > 0 ? state.trimEnd : state.duration;
       const next = Math.max(
         state.trimStart,
-        Math.min(state.trimEnd || state.duration, state.currentTime + deltaFrames * frameSec)
+        Math.min(maxBound, state.currentTime + deltaFrames * frameSec)
       );
       return { currentTime: next, isPlaying: false };
     }),

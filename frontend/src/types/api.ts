@@ -6,6 +6,7 @@ export interface RuntimeInfo {
   vram_total_mb: number | null;
   da3_package_available: boolean;
   ffmpeg_available: boolean;
+  ffprobe_available?: boolean;
 }
 
 export interface HealthResponse {
@@ -26,6 +27,9 @@ export type DepthColormap =
   | "viridis"
   | "turbo"
   | "coolwarm";
+
+export type VideoFpsMode = "original" | "24" | "15" | "12";
+export type VideoStabilizationMode = "stabilized" | "raw";
 
 export interface DepthAdjustments {
   colormap: DepthColormap;
@@ -88,6 +92,10 @@ export interface EditorSettingsRead {
   percentile_norm: boolean;
   preferred_device: "cuda" | "cpu";
   temporal_smoothing: number;
+  video_fps_mode: VideoFpsMode;
+  stabilization_mode: VideoStabilizationMode;
+  trim_start: number;
+  trim_end: number;
   presets: SavedPreset[];
   updated_at: string;
 }
@@ -107,6 +115,10 @@ export interface EditorSettingsUpdateInput {
   percentile_norm?: boolean;
   preferred_device?: "cuda" | "cpu";
   temporal_smoothing?: number;
+  video_fps_mode?: VideoFpsMode;
+  stabilization_mode?: VideoStabilizationMode;
+  trim_start?: number;
+  trim_end?: number;
   presets?: SavedPreset[];
 }
 
@@ -122,6 +134,11 @@ export interface MediaAssetRead {
   duration_seconds: number | null;
   fps: number | null;
   frame_count: number | null;
+  video_codec?: string | null;
+  audio_codec?: string | null;
+  has_audio?: boolean;
+  is_vfr?: boolean;
+  has_strip?: boolean;
   created_at: string;
 }
 
@@ -139,7 +156,14 @@ export interface DepthResultRead {
   max_depth?: number | null;
   inference_ms: number | null;
   vram_peak_mb: number | null;
+  frame_count?: number | null;
+  fps?: number | null;
+  duration_seconds?: number | null;
+  stabilization_mode?: string | null;
   has_color_preview?: boolean;
+  has_video_preview?: boolean;
+  has_raw_video_preview?: boolean;
+  has_strip?: boolean;
   created_at: string;
 }
 
@@ -161,6 +185,8 @@ export interface ProcessingJobRead {
   stage: string;
   progress_mode?: "indeterminate" | "determinate";
   progress_pct: number;
+  processed_frames?: number;
+  total_frames?: number;
   cache_hit?: boolean;
   result_depth_id?: string | null;
   error_code: string | null;
@@ -173,22 +199,33 @@ export interface ProcessingJobRead {
 
 export interface StartDepthJobInput {
   media_asset_id?: string | null;
-  model_id: string;
+  model_id?: string;
   process_res: number;
   device: "cuda" | "cpu";
   percentile_low?: number;
   percentile_high?: number;
   colorize_preview_colormap?: string | null;
+  fps_mode?: VideoFpsMode;
+  stabilization_mode?: VideoStabilizationMode;
+  temporal_smoothing?: number;
+  scene_cut_threshold?: number;
+  trim_start?: number;
+  trim_end?: number | null;
   force_recompute?: boolean;
 }
 
 export type ImageExportFormat = "png_16bit" | "png_8bit" | "tiff_16bit";
-export type ImageExportLayout = "depth_only" | "side_by_side";
+export type VideoExportFormat = "mp4_h264" | "webm_vp9" | "png_sequence_zip";
+export type AllExportFormat = ImageExportFormat | VideoExportFormat;
+export type ExportLayout = "depth_only" | "side_by_side";
 
-export interface CreateImageExportInput {
+export interface CreateProjectExportInput {
   depth_result_id?: string | null;
-  export_format: ImageExportFormat;
-  layout: ImageExportLayout;
+  export_format: AllExportFormat;
+  layout: ExportLayout;
+  output_mode?: VideoStabilizationMode;
+  temporal_smoothing?: number;
+  preserve_audio?: boolean;
   adjustments?: DepthAdjustments;
 }
 
@@ -221,6 +258,7 @@ export interface ModelSpecRead {
 
 export interface ModelsCatalogResponse {
   default_image_model_id: string;
+  default_video_model_id: string;
   default_process_res: number;
   models: ModelSpecRead[];
   gpu: GpuMemoryTelemetryRead;

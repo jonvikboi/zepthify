@@ -71,6 +71,8 @@ export function EditorWorkspace({ projectId }: { projectId: string }) {
   const setAiConfig = useEditorStore((s) => s.setAiConfig);
   const presets = useEditorStore((s) => s.presets);
   const isDirty = useEditorStore((s) => s.isDirty);
+  const trimStart = useEditorStore((s) => s.trimStart);
+  const trimEnd = useEditorStore((s) => s.trimEnd);
   const activeDepthResultId = useEditorStore((s) => s.activeDepthResultId);
   const hydrateFromServer = useEditorStore((s) => s.hydrateFromServer);
   const setSaveStatus = useEditorStore((s) => s.setSaveStatus);
@@ -222,7 +224,12 @@ export function EditorWorkspace({ projectId }: { projectId: string }) {
       project.depth_results.length > 0
         ? project.depth_results[project.depth_results.length - 1].id
         : null;
-    hydrateFromServer(project.id, project.editor_settings, latestDepthId);
+    hydrateFromServer(
+      project.id,
+      project.media_type,
+      project.editor_settings,
+      latestDepthId
+    );
   }, [project, hydrateFromServer]);
 
   const renameMutation = useMutation({
@@ -241,6 +248,11 @@ export function EditorWorkspace({ projectId }: { projectId: string }) {
         selected_model_id: aiConfig.selected_model_id,
         process_res: aiConfig.process_res,
         preferred_device: aiConfig.preferred_device,
+        video_fps_mode: aiConfig.video_fps_mode,
+        stabilization_mode: aiConfig.stabilization_mode,
+        temporal_smoothing: aiConfig.temporal_smoothing,
+        trim_start: trimStart,
+        trim_end: trimEnd,
         colormap: adjustments.colormap,
         invert: adjustments.invert,
         near_clip: adjustments.near_clip,
@@ -280,7 +292,7 @@ export function EditorWorkspace({ projectId }: { projectId: string }) {
     }, 900);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project?.id, isDirty, adjustments, aiConfig, presets]);
+  }, [project?.id, isDirty, adjustments, aiConfig, trimStart, trimEnd, presets]);
 
   const uploadMediaMutation = useMutation({
     mutationFn: ({ file, replace }: { file: File; replace: boolean }) =>
@@ -366,9 +378,21 @@ export function EditorWorkspace({ projectId }: { projectId: string }) {
       percentile_low: 1.0,
       percentile_high: 99.0,
       colorize_preview_colormap: colorizePreview,
+      fps_mode: aiConfig.video_fps_mode,
+      stabilization_mode: aiConfig.stabilization_mode,
+      temporal_smoothing: aiConfig.temporal_smoothing,
+      trim_start: trimStart,
+      trim_end: trimEnd > 0 ? trimEnd : null,
       force_recompute: false,
     });
-  }, [sourceAsset, adjustments.colormap, aiConfig, startDepthJobMutation]);
+  }, [
+    sourceAsset,
+    adjustments.colormap,
+    aiConfig,
+    trimStart,
+    trimEnd,
+    startDepthJobMutation,
+  ]);
 
   const handleConfirmConsentRetry = useCallback(
     (retry: SuggestedRetry) => {
@@ -385,10 +409,24 @@ export function EditorWorkspace({ projectId }: { projectId: string }) {
         device: retry.device,
         percentile_low: 1.0,
         percentile_high: 99.0,
+        fps_mode: aiConfig.video_fps_mode,
+        stabilization_mode: aiConfig.stabilization_mode,
+        temporal_smoothing: aiConfig.temporal_smoothing,
+        trim_start: trimStart,
+        trim_end: trimEnd > 0 ? trimEnd : null,
         force_recompute: false,
       });
     },
-    [setAiConfig, sourceAsset?.id, startDepthJobMutation]
+    [
+      setAiConfig,
+      sourceAsset?.id,
+      aiConfig.video_fps_mode,
+      aiConfig.stabilization_mode,
+      aiConfig.temporal_smoothing,
+      trimStart,
+      trimEnd,
+      startDepthJobMutation,
+    ]
   );
 
   const openMediaPicker = useCallback((replace: boolean) => {
@@ -606,9 +644,14 @@ export function EditorWorkspace({ projectId }: { projectId: string }) {
     />
   );
 
+  const activeDepthResult =
+    depthResults.find((d) => d.id === activeDepthResultId) ??
+    (depthResults.length > 0 ? depthResults[depthResults.length - 1] : null);
+
   const rightPanelElement = (
     <EditorRightInspector
       projectMediaType={project.media_type}
+      sourceAsset={sourceAsset}
       hasSourceMedia={Boolean(sourceAsset)}
       activeJob={activeJob}
       isStartingJob={startDepthJobMutation.isPending}
@@ -627,6 +670,7 @@ export function EditorWorkspace({ projectId }: { projectId: string }) {
     <EditorViewport
       projectMediaType={project.media_type}
       sourceAsset={sourceAsset}
+      activeDepthResult={activeDepthResult}
       videoRef={videoRef}
       isUploading={uploadMediaMutation.isPending}
       uploadError={uploadErrorMsg}
@@ -644,6 +688,8 @@ export function EditorWorkspace({ projectId }: { projectId: string }) {
       projectMediaType={project.media_type}
       projectStatus={isJobRunning ? "processing" : project.status}
       sourceAsset={sourceAsset}
+      activeDepthResult={activeDepthResult}
+      activeJob={activeJob}
       hasDepthResult={depthResults.length > 0}
       videoRef={videoRef}
     />
@@ -836,6 +882,7 @@ export function EditorWorkspace({ projectId }: { projectId: string }) {
         mediaType={project.media_type}
         sourceWidth={sourceAsset?.width ?? null}
         sourceHeight={sourceAsset?.height ?? null}
+        hasAudio={Boolean(sourceAsset?.has_audio)}
         activeDepthResultId={activeDepthResultId}
         hasDepthResult={depthResults.length > 0}
         onClose={() => setExportOpen(false)}

@@ -180,8 +180,8 @@ Deletes an owned project, cascading DB child rows (`media_assets`, `depth_result
 - `GET`: Lists media assets for an owned project (`403 FORBIDDEN` on cross-user access).
 - `POST` (`multipart/form-data`, `file`, optional query `replace=true`): Validates magic bytes (JPEG/PNG/WebP/TIFF/HEIC or MP4/MOV/WebM/MKV), extracts dimensions/duration/FPS, generates a JPEG thumbnail, and persists to `storage/uploads/` & `storage/thumbnails/`.
 
-### `GET /api/v1/media/{media_id}`, `/source`, `/thumbnail`
-- Streams metadata, original source file (supports HTTP `Range` for video scrubbing), or thumbnail with strict `owner_id == current_user.id` enforcement.
+### `GET /api/v1/media/{media_id}`, `/source`, `/thumbnail`, `/strip`
+- Streams metadata (including FFprobe `video_codec`, `audio_codec`, `has_audio`, `is_vfr`, `has_strip`), original source file (supports HTTP `Range` for video scrubbing), poster thumbnail, or horizontal multi-frame timeline filmstrip JPEG (`/strip`) with strict `owner_id == current_user.id` enforcement. Video uploads enforce `MAX_VIDEO_DURATION_SECONDS=60` (`422 VIDEO_TOO_LONG`).
 
 ### `POST /api/v1/projects/{project_id}/depth-results/import` & `GET /api/v1/depth-results/{depth_result_id}/preview`
 - Imports an external grayscale depth image into `storage/cache/depth/` (`model_id: "imported/user-depth-map"`) and streams it back for real-time 2D Canvas grading.
@@ -205,21 +205,25 @@ Returns approved Depth Anything 3 model specs (`DA3-SMALL`, `DA3-BASE` default i
 Releases any resident Depth Anything 3 checkpoint from GPU VRAM (`gc.collect()` + `torch.cuda.empty_cache()`) and returns updated `GpuMemoryTelemetryRead`.
 
 ### `POST /api/v1/projects/{project_id}/depth-jobs`
-Enqueues a serialized single-GPU image depth estimation job (`batch_size = 1`, `max_gpu_concurrency = 1`). Reuses deterministic cached predictions (`SHA-256` of source file + model + resolution + device + percentile bounds) unless `force_recompute: true`.
+Enqueues a serialized single-GPU image or video depth estimation job (`batch_size = 1`, `max_gpu_concurrency = 1`; defaults to `DA3-BASE @ 504px` for images and `DA3-SMALL @ 504px` for videos). Reuses deterministic cached predictions unless `force_recompute: true`.
 - **Request:**
 ```json
 {
   "media_asset_id": "optional-defaults-to-latest",
-  "model_id": "depth-anything/DA3-BASE",
+  "model_id": "depth-anything/DA3-SMALL",
   "process_res": 504,
   "device": "cuda",
   "percentile_low": 1.0,
   "percentile_high": 99.0,
-  "colorize_preview_colormap": "inferno",
+  "fps_mode": "original",
+  "stabilization_mode": "stabilized",
+  "temporal_smoothing": 0.25,
+  "trim_start": 0.0,
+  "trim_end": null,
   "force_recompute": false
 }
 ```
-- **Response `202 Accepted`:** `ProcessingJobRead` (`progress_mode: "indeterminate"`, real stages: `queued` -> `validating_input` -> `checking_cache` -> `loading_model` -> `running_inference` -> `postprocessing` -> `saving_artifacts` -> `completed` | `failed` | `cancelled`).
+- **Response `202 Accepted`:** `ProcessingJobRead` (`progress_mode: "indeterminate"` for single images; `progress_mode: "determinate"` with live `processed_frames` / `total_frames` for videos).
 - **Consent-Gated Hardware Errors:** On `CUDA_UNAVAILABLE` (`503`) or `VRAM_EXHAUSTED` (`507` / failed job), returns `suggested_retry` (`{ "requires_user_consent": true, "model_id": "...", "process_res": 378, "device": "cuda" | "cpu", "description": "..." }`) without silently mutating user settings.
 
 ### `GET /api/v1/jobs/{job_id}` & `GET /api/v1/jobs/{job_id}/events`
@@ -229,17 +233,12 @@ Enqueues a serialized single-GPU image depth estimation job (`batch_size = 1`, `
 ### `POST /api/v1/jobs/{job_id}/cancel`
 Cooperatively cancels a `queued` or `running` job, cleans up partial cache files, and restores project status.
 
-### `GET /api/v1/projects/{project_id}/depth-results`, `GET /api/v1/depth-results/{depth_result_id}`, & `GET /api/v1/depth-results/{depth_result_id}/preview`
-- Lists or inspects `DepthResultRead` metadata (`width`, `height`, `min_depth`, `max_depth`, `inference_ms`, `vram_peak_mb`, `device_type`, `has_color_preview`).
-- `/preview?variant=base|gray8|norm16|color`: Streams the 16-bit unclipped proximity base (`base`/`norm16`), robust percentile 8-bit grayscale preview (`gray8`), or optional colorized preview (`color`).
+### `GET /api/v1/projects/{project_id}/depth-results`, `GET /api/v1/depth-results/{depth_result_id}`, `/preview`, `/video-preview`, & `/strip`
+- Lists or inspects `DepthResultRead` metadata (`width`, `height`, `frame_count`, `fps`, `duration_seconds`, `stabilization_mode`, `inference_ms`, `vram_peak_mb`, `device_type`, `has_video_preview`, `has_raw_video_preview`, `has_strip`).
+- `/preview?variant=base|gray8|norm16|color`: Streams image depth previews or video poster frames.
+- `/video-preview?mode=stabilized|raw`: Streams fast-scrub H.264 grayscale video depth previews (`HTTP Range` supported) for real-time 60 FPS browser 2D Canvas recoloring.
+- `/strip`: Streams the `D1 Depth` timeline thumbnail strip JPEG.
 
 ### `POST /api/v1/projects/{project_id}/exports` & `GET /api/v1/exports/{export_id}/download`
-- `POST /projects/{project_id}/exports`: Renders deterministic full-resolution exports at exact EXIF-corrected source dimensions `(W_orig, H_orig)` (or `(2 * W_orig, H_orig)` for `side_by_side`) from cached `*_raw.npy` using the shared 7-step post-processing order (`png_16bit`, `png_8bit`, `tiff_16bit`) without rerunning AI inference. Returns `201 Created` (`ExportRecordRead`).
+- `POST /projects/{project_id}/exports`: Renders deterministic full-resolution image (`png_16bit`, `png_8bit`, `tiff_16bit`) or video (`mp4_h264`, `webm_vp9`, `png_sequence_zip`, supporting `output_mode: "stabilized" | "raw"`, `layout: "depth_only" | "side_by_side"`, and `preserve_audio: true | false`) deliverables from cached predictions without rerunning AI inference. Returns `201 Created` (`ExportRecordRead`).
 - `GET /exports/{export_id}/download`: Streams the rendered file attachment (`403 FORBIDDEN` on cross-user access).
-
----
-
-## 6. Planned Upcoming Endpoints (Phase 6)
-
-- **Chunked Video Depth Inference & Temporal Stabilization:** `POST /api/v1/projects/{project_id}/video-depth-jobs`
-- **FFmpeg Video Export Muxing:** H.264/H.265 MP4, side-by-side comparison video, and PNG-sequence ZIP archives.

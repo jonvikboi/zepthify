@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -20,8 +21,12 @@ from app.processing.image.media_io import (
     IMAGE_MIME_TYPES,
     VIDEO_MIME_TYPES,
     probe_image_and_create_thumbnail,
-    probe_video_and_create_thumbnail,
     sniff_mime_type,
+)
+from app.processing.video.ffprobe_io import (
+    VideoProbeError,
+    generate_video_poster_and_strip,
+    probe_and_validate_video,
 )
 from app.storage.manager import StorageManager
 
@@ -224,6 +229,10 @@ def update_editor_settings(
         "percentile_norm",
         "preferred_device",
         "temporal_smoothing",
+        "video_fps_mode",
+        "stabilization_mode",
+        "trim_start",
+        "trim_end",
     }
 
     for field, value in updates.items():
@@ -264,7 +273,7 @@ def save_uploaded_media(
             message="Uploaded file is empty.",
         )
 
-    detected_mime = sniff_mime_type(file_bytes[:32], declared_mime, filename)
+    detected_mime = sniff_mime_type(file_bytes[:64], declared_mime, filename)
     if detected_mime is None:
         raise AppError(
             status_code=415,
@@ -305,20 +314,61 @@ def save_uploaded_media(
     ext = EXT_BY_MIME.get(detected_mime, ".bin")
     storage_key = f"{project.id}/{asset_id}{ext}"
     thumb_key = f"{project.id}/{asset_id}.jpg"
+    strip_key = f"{project.id}/{asset_id}_strip.jpg"
 
     source_path = storage.safe_resolve(storage.uploads_dir, storage_key)
     thumb_path = storage.safe_resolve(storage.thumbnails_dir, thumb_key)
+    strip_path = storage.safe_resolve(storage.thumbnails_dir, strip_key)
     source_path.parent.mkdir(parents=True, exist_ok=True)
     source_path.write_bytes(file_bytes)
+
+    video_codec: str | None = None
+    audio_codec: str | None = None
+    has_audio = False
+    is_vfr = False
+    strip_ok = False
 
     try:
         if is_image:
             meta = probe_image_and_create_thumbnail(source_path, thumb_path)
+            width = meta.width
+            height = meta.height
+            duration_seconds = None
+            fps = None
+            frame_count = None
+            thumb_ok = meta.thumbnail_generated
         else:
-            meta = probe_video_and_create_thumbnail(source_path, thumb_path)
+            vmeta = probe_and_validate_video(
+                source_path,
+                max_duration_seconds=float(settings.max_video_duration_seconds),
+            )
+            thumb_ok, strip_ok = generate_video_poster_and_strip(
+                source_path,
+                thumb_path,
+                strip_path,
+                duration_seconds=vmeta.duration_seconds,
+            )
+            width = vmeta.width
+            height = vmeta.height
+            duration_seconds = vmeta.duration_seconds
+            fps = vmeta.fps
+            frame_count = vmeta.frame_count
+            video_codec = vmeta.video_codec
+            audio_codec = vmeta.audio_codec
+            has_audio = vmeta.has_audio
+            is_vfr = vmeta.is_vfr
+    except VideoProbeError as exc:
+        source_path.unlink(missing_ok=True)
+        thumb_path.unlink(missing_ok=True)
+        strip_path.unlink(missing_ok=True)
+        status_code = 415 if exc.code == "UNSUPPORTED_MEDIA_TYPE" else (
+            503 if exc.code == "FFMPEG_UNAVAILABLE" else 422
+        )
+        raise AppError(status_code=status_code, code=exc.code, message=exc.message) from exc
     except Exception as exc:
         source_path.unlink(missing_ok=True)
         thumb_path.unlink(missing_ok=True)
+        strip_path.unlink(missing_ok=True)
         raise AppError(
             status_code=422,
             code="VALIDATION_ERROR",
@@ -329,6 +379,7 @@ def save_uploaded_media(
         for old_asset in list(project.media_assets):
             _unlink_safely(storage, storage.uploads_dir, old_asset.storage_key)
             _unlink_safely(storage, storage.thumbnails_dir, old_asset.thumbnail_key)
+            _unlink_safely(storage, storage.thumbnails_dir, old_asset.strip_key)
             db.delete(old_asset)
         db.flush()
 
@@ -341,21 +392,29 @@ def save_uploaded_media(
         media_type=project.media_type,
         original_filename=safe_display_name,
         storage_key=storage_key,
-        thumbnail_key=thumb_key if meta.thumbnail_generated else None,
+        thumbnail_key=thumb_key if thumb_ok else None,
+        strip_key=strip_key if strip_ok else None,
         mime_type=detected_mime,
         file_size_bytes=len(file_bytes),
-        width=meta.width,
-        height=meta.height,
-        duration_seconds=meta.duration_seconds,
-        fps=meta.fps,
-        frame_count=meta.frame_count,
+        width=width,
+        height=height,
+        duration_seconds=duration_seconds,
+        fps=fps,
+        frame_count=frame_count,
+        video_codec=video_codec,
+        audio_codec=audio_codec,
+        has_audio=has_audio,
+        is_vfr=is_vfr,
         created_at=now,
         updated_at=now,
     )
     db.add(asset)
 
-    if meta.thumbnail_generated:
+    if thumb_ok:
         project.thumbnail_url = f"/api/v1/media/{asset.id}/thumbnail"
+    if not is_image and project.editor_settings and duration_seconds:
+        project.editor_settings.trim_start = 0.0
+        project.editor_settings.trim_end = duration_seconds
     project.updated_at = now
     db.commit()
     db.refresh(asset)
@@ -384,7 +443,7 @@ def import_depth_map_result(
             message="Import a source media asset before importing a depth map.",
         )
 
-    detected_mime = sniff_mime_type(file_bytes[:32], declared_mime, filename)
+    detected_mime = sniff_mime_type(file_bytes[:64], declared_mime, filename)
     if detected_mime not in IMAGE_MIME_TYPES:
         raise AppError(
             status_code=415,
@@ -509,6 +568,10 @@ def duplicate_project(
         preferred_device=(src_settings.preferred_device if src_settings else "cuda"),
         presets_json=(src_settings.presets_json if src_settings else "[]"),
         temporal_smoothing=(src_settings.temporal_smoothing if src_settings else 0.25),
+        video_fps_mode=(src_settings.video_fps_mode if src_settings else "original"),
+        stabilization_mode=(src_settings.stabilization_mode if src_settings else "stabilized"),
+        trim_start=(src_settings.trim_start if src_settings else 0.0),
+        trim_end=(src_settings.trim_end if src_settings else 0.0),
         created_at=now,
         updated_at=now,
     )
@@ -529,6 +592,17 @@ def _unlink_safely(storage: StorageManager, base_dir: Path, key: str | None) -> 
         pass
 
 
+def _rmtree_safely(storage: StorageManager, base_dir: Path, key: str | None) -> None:
+    if not key:
+        return
+    try:
+        path = storage.safe_resolve(base_dir, key)
+        if path.is_dir():
+            shutil.rmtree(path, ignore_errors=True)
+    except ValueError:
+        pass
+
+
 def delete_project(
     db: OrmSession,
     *,
@@ -545,12 +619,17 @@ def delete_project(
         for asset in project.media_assets:
             _unlink_safely(storage, storage.uploads_dir, asset.storage_key)
             _unlink_safely(storage, storage.thumbnails_dir, asset.thumbnail_key)
+            _unlink_safely(storage, storage.thumbnails_dir, asset.strip_key)
         for depth in project.depth_results:
             _unlink_safely(storage, storage.depth_cache_dir, depth.raw_cache_key)
             _unlink_safely(storage, storage.depth_cache_dir, depth.preview_16bit_key)
             _unlink_safely(storage, storage.depth_cache_dir, depth.preview_8bit_key)
             _unlink_safely(storage, storage.depth_cache_dir, depth.color_preview_key)
             _unlink_safely(storage, storage.depth_cache_dir, depth.confidence_key)
+            _unlink_safely(storage, storage.depth_cache_dir, depth.preview_video_key)
+            _unlink_safely(storage, storage.depth_cache_dir, depth.preview_raw_video_key)
+            _unlink_safely(storage, storage.depth_cache_dir, depth.strip_key)
+            _rmtree_safely(storage, storage.depth_cache_dir, depth.frames_dir_key)
         for export_rec in project.export_records:
             _unlink_safely(storage, storage.exports_dir, export_rec.storage_key)
 

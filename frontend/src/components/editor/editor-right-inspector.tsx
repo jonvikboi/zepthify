@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ChevronDown,
   Cpu,
+  Film,
   Loader2,
   Palette,
   Plus,
@@ -24,8 +25,10 @@ import { DEFAULT_ADJUSTMENTS, useEditorStore } from "@/stores/editor-store";
 import { cn } from "@/lib/utils";
 import type {
   DepthAdjustments,
+  MediaAssetRead,
   ProcessingJobRead,
   ProjectMediaType,
+  VideoFpsMode,
 } from "@/types/api";
 
 const DA3_MODELS = [
@@ -33,48 +36,63 @@ const DA3_MODELS = [
     id: "depth-anything/DA3-SMALL",
     tier: "Fast",
     name: "DA3-Small",
-    spec: "ViT-S · 80M · DualDPT",
-    maxRes: 1008,
-    isDefault: false,
+    imageSpec: "ViT-S · 80M · DualDPT",
+    videoSpec: "ViT-S · 80M · Video Default",
+    maxImageRes: 1008,
+    maxVideoRes: 1008,
   },
   {
     id: "depth-anything/DA3-BASE",
     tier: "Balanced",
     name: "DA3-Base",
-    spec: "ViT-B · 120M · Default",
-    maxRes: 1008,
-    isDefault: true,
+    imageSpec: "ViT-B · 120M · Image Default",
+    videoSpec: "ViT-B · 120M · DualDPT",
+    maxImageRes: 1008,
+    maxVideoRes: 1008,
   },
   {
     id: "depth-anything/DA3MONO-LARGE",
     tier: "High Quality",
     name: "DA3Mono-Large",
-    spec: "ViT-L · 335M · Monocular",
-    maxRes: 896,
-    isDefault: false,
+    imageSpec: "ViT-L · 335M · Monocular",
+    videoSpec: "ViT-L · 335M · Max 756px Video",
+    maxImageRes: 896,
+    maxVideoRes: 756,
   },
 ] as const;
 
 const PROCESS_RESOLUTIONS = [378, 504, 644, 756, 896, 1008] as const;
 
-function formatJobStageLabel(stage: string): string {
-  switch (stage) {
+function formatJobStageLabel(job: ProcessingJobRead): string {
+  if (
+    job.job_type === "video_depth" &&
+    job.stage === "inferring_frames" &&
+    typeof job.processed_frames === "number" &&
+    typeof job.total_frames === "number"
+  ) {
+    return `Frame ${job.processed_frames} / ${job.total_frames}`;
+  }
+  switch (job.stage) {
     case "queued":
       return "Queued for GPU Worker";
     case "validating_input":
-      return "Validating & EXIF Orienting";
+      return "Validating Media";
     case "checking_cache":
       return "Checking Prediction Cache";
     case "loading_model":
       return "Loading DA3 Checkpoint";
     case "running_inference":
       return "Running DA3 Inference";
+    case "inferring_frames":
+      return "Inferring Video Frames";
+    case "encoding_preview":
+      return "Encoding H.264 Depth Previews";
     case "postprocessing":
-      return "Normalizing & Rendering Previews";
+      return "Normalizing & Previews";
     case "saving_artifacts":
-      return "Saving Raw .npy & 16-Bit Cache";
+      return "Saving Cached Artifacts";
     case "cancelling":
-      return "Cancelling Job...";
+      return "Cancelling & Cleaning Up...";
     case "completed":
       return "Prediction Ready";
     case "cancelled":
@@ -82,7 +100,7 @@ function formatJobStageLabel(stage: string): string {
     case "failed":
       return "Failed";
     default:
-      return stage.replace(/_/g, " ");
+      return job.stage.replace(/_/g, " ");
   }
 }
 
@@ -137,6 +155,7 @@ interface PrecisionSliderProps {
   min: number;
   max: number;
   step: number;
+  disabled?: boolean;
   format?: (val: number) => string;
   onChange: (val: number) => void;
   onReset: () => void;
@@ -149,6 +168,7 @@ function PrecisionSlider({
   min,
   max,
   step,
+  disabled = false,
   format = (v) => v.toFixed(2),
   onChange,
   onReset,
@@ -156,10 +176,12 @@ function PrecisionSlider({
   const isModified = Math.abs(value - defaultValue) > 0.0001;
 
   return (
-    <div className="space-y-1.5">
+    <div className={cn("space-y-1.5", disabled && "opacity-45")}>
       <div className="flex items-center justify-between gap-2">
         <span
-          onDoubleClick={onReset}
+          onDoubleClick={() => {
+            if (!disabled) onReset();
+          }}
           title="Double-click to reset"
           className="text-xs text-z-text-secondary select-none"
         >
@@ -172,7 +194,7 @@ function PrecisionSlider({
           <button
             type="button"
             onClick={onReset}
-            disabled={!isModified}
+            disabled={disabled || !isModified}
             title={`Reset ${label}`}
             aria-label={`Reset ${label}`}
             className="flex h-5 w-5 items-center justify-center rounded text-z-text-muted transition-colors hover:bg-z-elevated hover:text-z-text-primary disabled:opacity-25 cursor-pointer"
@@ -186,10 +208,11 @@ function PrecisionSlider({
         min={min}
         max={max}
         step={step}
+        disabled={disabled}
         value={value}
         aria-label={label}
         onChange={(e) => onChange(parseFloat(e.target.value))}
-        className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-z-elevated accent-[#B5F36D]"
+        className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-z-elevated accent-[#B5F36D] disabled:cursor-not-allowed"
       />
     </div>
   );
@@ -197,6 +220,7 @@ function PrecisionSlider({
 
 interface EditorRightInspectorProps {
   projectMediaType: ProjectMediaType;
+  sourceAsset: MediaAssetRead | null;
   hasSourceMedia: boolean;
   activeJob: ProcessingJobRead | null;
   isStartingJob: boolean;
@@ -208,6 +232,7 @@ interface EditorRightInspectorProps {
 
 export function EditorRightInspector({
   projectMediaType,
+  sourceAsset,
   hasSourceMedia,
   activeJob,
   isStartingJob,
@@ -245,18 +270,19 @@ export function EditorRightInspector({
   ) => updateAdjustment(key, val);
 
   const activeModelMeta =
-    DA3_MODELS.find((m) => m.id === aiConfig.selected_model_id) ?? DA3_MODELS[1];
-  const allowedResolutions = PROCESS_RESOLUTIONS.filter(
-    (r) => r <= activeModelMeta.maxRes
-  );
+    DA3_MODELS.find((m) => m.id === aiConfig.selected_model_id) ?? DA3_MODELS[0];
+  const modelMaxRes =
+    projectMediaType === "video"
+      ? activeModelMeta.maxVideoRes
+      : activeModelMeta.maxImageRes;
+  const allowedResolutions = PROCESS_RESOLUTIONS.filter((r) => r <= modelMaxRes);
 
   const isJobRunning =
     activeJob?.status === "queued" || activeJob?.status === "running";
-  const canGenerate =
-    projectMediaType === "image" &&
-    hasSourceMedia &&
-    !isJobRunning &&
-    !isStartingJob;
+  const canGenerate = hasSourceMedia && !isJobRunning && !isStartingJob;
+
+  const isDeterminateVideoJob =
+    isJobRunning && activeJob?.progress_mode === "determinate";
 
   return (
     <aside
@@ -272,6 +298,10 @@ export function EditorRightInspector({
           <div className="space-y-1.5">
             {DA3_MODELS.map((model) => {
               const selected = aiConfig.selected_model_id === model.id;
+              const cap =
+                projectMediaType === "video"
+                  ? model.maxVideoRes
+                  : model.maxImageRes;
               return (
                 <button
                   key={model.id}
@@ -279,7 +309,7 @@ export function EditorRightInspector({
                   aria-pressed={selected}
                   disabled={isJobRunning}
                   onClick={() => {
-                    const clampedRes = Math.min(aiConfig.process_res, model.maxRes);
+                    const clampedRes = Math.min(aiConfig.process_res, cap);
                     setAiConfig({
                       selected_model_id: model.id,
                       process_res: clampedRes,
@@ -293,13 +323,13 @@ export function EditorRightInspector({
                   )}
                 >
                   <div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-medium text-z-text-primary">
-                        {model.tier}: {model.name}
-                      </span>
-                    </div>
+                    <span className="text-xs font-medium text-z-text-primary">
+                      {model.tier}: {model.name}
+                    </span>
                     <p className="font-mono text-[10px] text-z-text-muted tabular-nums">
-                      {model.spec}
+                      {projectMediaType === "video"
+                        ? model.videoSpec
+                        : model.imageSpec}
                     </p>
                   </div>
                   {selected ? (
@@ -361,7 +391,42 @@ export function EditorRightInspector({
           </div>
         </div>
 
-        {/* Generate Depth Button & Honest Stage-Based Progress/Cancellation */}
+        {/* Video-Specific Processing FPS */}
+        {projectMediaType === "video" ? (
+          <div className="space-y-1.5">
+            <label
+              htmlFor="inspector-video-fps"
+              className="block font-mono text-[10px] uppercase tracking-[0.1em] text-z-text-muted"
+            >
+              Processing Frame Rate
+            </label>
+            <select
+              id="inspector-video-fps"
+              disabled={isJobRunning}
+              value={aiConfig.video_fps_mode}
+              onChange={(e) =>
+                setAiConfig({
+                  video_fps_mode: e.target.value as VideoFpsMode,
+                })
+              }
+              className="h-8 w-full rounded border border-z-border bg-z-bg px-2 font-mono text-xs text-z-text-primary focus:border-z-accent focus:outline-none disabled:opacity-60 cursor-pointer"
+            >
+              <option value="original">
+                Original FPS ({sourceAsset?.fps ? `${sourceAsset.fps.toFixed(1)} fps` : "Auto"})
+              </option>
+              <option value="24">24 FPS (Cinematic)</option>
+              <option value="15">15 FPS (Balanced Preview)</option>
+              <option value="12">12 FPS (Fast Draft)</option>
+            </select>
+            {sourceAsset?.is_vfr ? (
+              <p className="text-[10px] leading-snug text-amber-300/90">
+                Variable frame rate (VFR) detected — decoded with FFmpeg constant frame rate (CFR) timing to preserve audio/timeline sync.
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+
+        {/* Generate Depth Button & Frame/Stage Progress + Cancellation */}
         <div className="space-y-2.5 rounded-md border border-z-border bg-z-bg p-3">
           <div className="flex gap-2">
             <Button
@@ -371,11 +436,9 @@ export function EditorRightInspector({
               disabled={!canGenerate}
               onClick={onGenerateDepth}
               title={
-                projectMediaType === "video"
-                  ? "Chunked video inference arrives in Phase 6"
-                  : !hasSourceMedia
-                    ? "Import a source image first"
-                    : "Run Depth Anything 3 inference"
+                !hasSourceMedia
+                  ? `Import a source ${projectMediaType} first`
+                  : "Run Depth Anything 3 inference"
               }
               className="flex-1"
             >
@@ -387,9 +450,7 @@ export function EditorRightInspector({
               ) : (
                 <>
                   <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                  {projectMediaType === "video"
-                    ? "Video Depth (Phase 6)"
-                    : "Generate Depth"}
+                  Generate Depth
                 </>
               )}
             </Button>
@@ -407,17 +468,21 @@ export function EditorRightInspector({
             </Button>
           </div>
 
-          {/* Honest Stage Telemetry (Indeterminate Bar During Single-Pass Forward) */}
+          {/* Progress Telemetry */}
           <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2 font-mono text-[10px]">
+            <div className="flex items-center justify-between gap-2 font-mono text-[10px] tabular-nums">
               <span className="truncate uppercase text-z-text-secondary">
                 {activeJob
-                  ? formatJobStageLabel(activeJob.stage)
+                  ? formatJobStageLabel(activeJob)
                   : hasSourceMedia
                     ? "Ready for Inference"
                     : "Awaiting Source Media"}
               </span>
-              {isJobRunning ? (
+              {isDeterminateVideoJob ? (
+                <Badge variant="accent" className="px-1.5 py-0 text-[9px]">
+                  {Math.round(activeJob.progress_pct)}%
+                </Badge>
+              ) : isJobRunning ? (
                 <Badge variant="accent" className="px-1.5 py-0 text-[9px]">
                   ACTIVE
                 </Badge>
@@ -441,7 +506,12 @@ export function EditorRightInspector({
             </div>
 
             <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-z-elevated">
-              {isJobRunning ? (
+              {isDeterminateVideoJob ? (
+                <div
+                  style={{ width: `${Math.max(3, Math.min(100, activeJob.progress_pct))}%` }}
+                  className="h-full rounded-full bg-z-accent transition-all duration-150"
+                />
+              ) : isJobRunning ? (
                 <div
                   aria-label="Indeterminate stage-based inference activity"
                   className="h-full w-2/5 animate-pulse rounded-full bg-z-accent"
@@ -472,21 +542,70 @@ export function EditorRightInspector({
               <p className="inline-flex items-center gap-1.5 text-[10px] leading-relaxed text-z-text-muted">
                 <CheckCircle2 className="h-3 w-3 shrink-0 text-z-accent" aria-hidden="true" />
                 <span>
-                  {activeJob.cache_hit
-                    ? "Loaded from local prediction cache. Adjusting sliders or colormaps never reruns GPU inference."
+                  {projectMediaType === "video"
+                    ? `Processed ${activeJob.processed_frames ?? 1} frames. Recoloring, grading, and switching Stabilized/Raw never rerun DA3.`
                     : "Raw float32 prediction cached locally. Visual adjustments & colormaps update instantaneously."}
                 </span>
               </p>
             ) : (
               <p className="text-[10px] leading-relaxed text-z-text-muted">
                 {projectMediaType === "video"
-                  ? "Video temporal chunking arrives in Phase 6. Image depth estimation is live."
+                  ? "Incremental FFmpeg decode (batch size 1, max 60s). Respects active timeline IN/OUT trim bounds."
                   : "Single-model GPU lifecycle (batch size 1). Visual edits reuse cached predictions."}
               </p>
             )}
           </div>
         </div>
       </InspectorSection>
+
+      {/* VIDEO TEMPORAL CONSISTENCY SECTION (Video Projects Only) */}
+      {projectMediaType === "video" ? (
+        <InspectorSection title="Temporal Consistency" icon={Film} defaultOpen>
+          <div className="grid grid-cols-2 gap-1.5">
+            {(
+              [
+                { id: "stabilized", label: "Stabilized" },
+                { id: "raw", label: "Raw (Unstabilized)" },
+              ] as const
+            ).map((opt) => {
+              const active = aiConfig.stabilization_mode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setAiConfig({ stabilization_mode: opt.id })}
+                  className={cn(
+                    "rounded border px-2.5 py-2 text-center font-mono text-[10px] uppercase transition-colors cursor-pointer",
+                    active
+                      ? "border-z-accent bg-z-elevated text-z-accent"
+                      : "border-z-border bg-z-bg text-z-text-secondary hover:border-z-border-strong hover:text-z-text-primary"
+                  )}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <PrecisionSlider
+            label="Temporal Smoothing"
+            value={aiConfig.temporal_smoothing}
+            defaultValue={0.25}
+            min={0}
+            max={0.75}
+            step={0.05}
+            disabled={aiConfig.stabilization_mode === "raw"}
+            format={(v) => `${Math.round(v * 100)}%`}
+            onChange={(v) => setAiConfig({ temporal_smoothing: v })}
+            onReset={() => setAiConfig({ temporal_smoothing: 0.25 })}
+          />
+
+          <p className="text-[10px] leading-relaxed text-z-text-muted">
+            Combines scene-cut resets, low-motion affine scale-shift alignment, and motion-gated smoothing to reduce monocular scale flicker without ghosting on moving subjects. It does not guarantee multi-view geometric consistency — switch to Raw at any time for unstabilized per-frame predictions.
+          </p>
+        </InspectorSection>
+      ) : null}
 
       {/* 2. DEPTH ADJUSTMENT */}
       <InspectorSection

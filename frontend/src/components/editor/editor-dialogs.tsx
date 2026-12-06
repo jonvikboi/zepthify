@@ -15,17 +15,19 @@ import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import {
   ApiClientError,
-  createProjectImageExport,
+  createProjectExport,
   getExportDownloadUrl,
 } from "@/lib/api/client";
 import { useEditorStore } from "@/stores/editor-store";
 import { cn } from "@/lib/utils";
 import type {
+  ExportLayout,
   ExportRecordRead,
   ImageExportFormat,
-  ImageExportLayout,
   ProjectMediaType,
   SuggestedRetry,
+  VideoExportFormat,
+  VideoStabilizationMode,
 } from "@/types/api";
 
 const SHORTCUTS = [
@@ -91,6 +93,7 @@ export function ExportDialog({
   mediaType,
   sourceWidth,
   sourceHeight,
+  hasAudio = false,
   activeDepthResultId,
   hasDepthResult,
   onClose,
@@ -101,28 +104,40 @@ export function ExportDialog({
   mediaType: ProjectMediaType;
   sourceWidth: number | null;
   sourceHeight: number | null;
+  hasAudio?: boolean;
   activeDepthResultId: string | null;
   hasDepthResult: boolean;
   onClose: () => void;
 }) {
   const queryClient = useQueryClient();
   const adjustments = useEditorStore((s) => s.adjustments);
-  const [exportFormat, setExportFormat] = useState<ImageExportFormat>("png_16bit");
-  const [layout, setLayout] = useState<ImageExportLayout>("depth_only");
+  const aiConfig = useEditorStore((s) => s.aiConfig);
+
+  const [imageFormat, setImageFormat] = useState<ImageExportFormat>("png_16bit");
+  const [videoFormat, setVideoFormat] = useState<VideoExportFormat>("mp4_h264");
+  const [layout, setLayout] = useState<ExportLayout>("depth_only");
+  const [videoOutputMode, setVideoOutputMode] = useState<VideoStabilizationMode | null>(
+    null
+  );
+  const [preserveAudio, setPreserveAudio] = useState(true);
   const [lastExport, setLastExport] = useState<ExportRecordRead | null>(null);
+
+  const effectiveVideoMode = videoOutputMode ?? aiConfig.stabilization_mode;
 
   const exportMutation = useMutation({
     mutationFn: () =>
-      createProjectImageExport(projectId, {
+      createProjectExport(projectId, {
         depth_result_id: activeDepthResultId,
-        export_format: exportFormat,
+        export_format: mediaType === "video" ? videoFormat : imageFormat,
         layout,
+        output_mode: effectiveVideoMode,
+        temporal_smoothing: aiConfig.temporal_smoothing,
+        preserve_audio: preserveAudio,
         adjustments,
       }),
     onSuccess: (record) => {
       setLastExport(record);
       void queryClient.invalidateQueries({ queryKey: ["exports"] });
-      // Trigger direct file download via authenticated cookie endpoint
       const link = document.createElement("a");
       link.href = getExportDownloadUrl(record.id);
       link.download = record.filename;
@@ -136,8 +151,7 @@ export function ExportDialog({
     sourceWidth && layout === "side_by_side" ? sourceWidth * 2 : sourceWidth;
   const outHeight = sourceHeight;
 
-  const canRenderExport =
-    mediaType === "image" && hasDepthResult && !exportMutation.isPending;
+  const canRenderExport = hasDepthResult && !exportMutation.isPending;
 
   const errorMessage =
     exportMutation.error instanceof ApiClientError
@@ -152,164 +166,232 @@ export function ExportDialog({
       onClose={onClose}
       eyebrow="EXPORT DELIVERABLE"
       title={`Export "${projectName}"`}
-      description="Renders at exact source pixel dimensions using the shared post-processing pipeline."
+      description="Renders deterministically from cached depth predictions using the shared grading pipeline without rerunning DA3."
     >
       <div className="space-y-4">
-        {mediaType === "video" ? (
-          <div className="rounded-md border border-z-border bg-z-bg p-4 text-xs leading-relaxed text-z-text-secondary">
-            Video H.264 MP4 and PNG-sequence muxing activate in Phase 6. Image 16-bit PNG, 8-bit PNG, and TIFF exports are active now.
-          </div>
-        ) : (
-          <>
-            {/* Format Selection */}
-            <div className="space-y-1.5">
-              <span className="block font-mono text-[10px] uppercase tracking-[0.1em] text-z-text-muted">
-                File Format &amp; Bit Depth
-              </span>
-              <div className="grid grid-cols-3 gap-2">
-                {(
-                  [
-                    {
-                      id: "png_16bit",
-                      label: "16-Bit PNG",
-                      note: "Lossless uint16",
-                    },
-                    {
-                      id: "png_8bit",
-                      label: "8-Bit PNG",
-                      note: "sRGB / Color LUT",
-                    },
-                    {
-                      id: "tiff_16bit",
-                      label: "16-Bit TIFF",
-                      note: "VFX Compositing",
-                    },
-                  ] as const
-                ).map((fmt) => {
-                  const active = exportFormat === fmt.id;
-                  return (
-                    <button
-                      key={fmt.id}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => setExportFormat(fmt.id)}
-                      className={cn(
-                        "rounded border p-2.5 text-left transition-colors cursor-pointer",
-                        active
-                          ? "border-z-accent bg-z-elevated"
-                          : "border-z-border bg-z-bg hover:border-z-border-strong"
-                      )}
-                    >
-                      <div className="font-mono text-xs font-medium text-z-text-primary">
-                        {fmt.label}
-                      </div>
-                      <div className="mt-0.5 font-mono text-[10px] text-z-text-muted">
-                        {fmt.note}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
+        {/* Format Selection */}
+        <div className="space-y-1.5">
+          <span className="block font-mono text-[10px] uppercase tracking-[0.1em] text-z-text-muted">
+            {mediaType === "video" ? "Video Container & Codec" : "File Format & Bit Depth"}
+          </span>
+          {mediaType === "video" ? (
+            <div className="grid grid-cols-3 gap-2">
+              {(
+                [
+                  { id: "mp4_h264", label: "MP4 (H.264)", note: "Universal CFR" },
+                  { id: "webm_vp9", label: "WebM (VP9)", note: "Web Studio" },
+                  {
+                    id: "png_sequence_zip",
+                    label: "PNG ZIP",
+                    note: "Lossless Frames",
+                  },
+                ] as const
+              ).map((fmt) => {
+                const active = videoFormat === fmt.id;
+                return (
+                  <button
+                    key={fmt.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setVideoFormat(fmt.id)}
+                    className={cn(
+                      "rounded border p-2.5 text-left transition-colors cursor-pointer",
+                      active
+                        ? "border-z-accent bg-z-elevated"
+                        : "border-z-border bg-z-bg hover:border-z-border-strong"
+                    )}
+                  >
+                    <div className="font-mono text-xs font-medium text-z-text-primary">
+                      {fmt.label}
+                    </div>
+                    <div className="mt-0.5 font-mono text-[10px] text-z-text-muted">
+                      {fmt.note}
+                    </div>
+                  </button>
+                );
+              })}
             </div>
-
-            {/* Layout Selection */}
-            <div className="space-y-1.5">
-              <span className="block font-mono text-[10px] uppercase tracking-[0.1em] text-z-text-muted">
-                Composition Layout
-              </span>
-              <div className="grid grid-cols-2 gap-2">
-                {(
-                  [
-                    {
-                      id: "depth_only",
-                      label: "Depth Map Only",
-                      note: "1:1 aspect ratio match",
-                    },
-                    {
-                      id: "side_by_side",
-                      label: "Side-by-Side",
-                      note: "Source RGB + Graded Depth",
-                    },
-                  ] as const
-                ).map((item) => {
-                  const active = layout === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => setLayout(item.id)}
-                      className={cn(
-                        "rounded border p-2.5 text-left transition-colors cursor-pointer",
-                        active
-                          ? "border-z-accent bg-z-elevated"
-                          : "border-z-border bg-z-bg hover:border-z-border-strong"
-                      )}
-                    >
-                      <div className="font-mono text-xs font-medium text-z-text-primary">
-                        {item.label}
-                      </div>
-                      <div className="mt-0.5 font-mono text-[10px] text-z-text-muted">
-                        {item.note}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
+          ) : (
+            <div className="grid grid-cols-3 gap-2">
+              {(
+                [
+                  { id: "png_16bit", label: "16-Bit PNG", note: "Lossless uint16" },
+                  { id: "png_8bit", label: "8-Bit PNG", note: "sRGB / Color LUT" },
+                  { id: "tiff_16bit", label: "16-Bit TIFF", note: "VFX Compositing" },
+                ] as const
+              ).map((fmt) => {
+                const active = imageFormat === fmt.id;
+                return (
+                  <button
+                    key={fmt.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setImageFormat(fmt.id)}
+                    className={cn(
+                      "rounded border p-2.5 text-left transition-colors cursor-pointer",
+                      active
+                        ? "border-z-accent bg-z-elevated"
+                        : "border-z-border bg-z-bg hover:border-z-border-strong"
+                    )}
+                  >
+                    <div className="font-mono text-xs font-medium text-z-text-primary">
+                      {fmt.label}
+                    </div>
+                    <div className="mt-0.5 font-mono text-[10px] text-z-text-muted">
+                      {fmt.note}
+                    </div>
+                  </button>
+                );
+              })}
             </div>
+          )}
+        </div>
 
-            {/* Output Summary */}
-            <div className="grid grid-cols-2 gap-2.5 font-mono text-xs">
-              <div className="rounded border border-z-border bg-z-bg p-3">
-                <div className="text-[10px] uppercase text-z-text-muted">
-                  Output Dimensions
-                </div>
-                <div className="mt-1 text-z-text-primary tabular-nums">
-                  {outWidth && outHeight ? `${outWidth} × ${outHeight}px` : "Original Resolution"}
-                </div>
-              </div>
-              <div className="rounded border border-z-border bg-z-bg p-3">
-                <div className="text-[10px] uppercase text-z-text-muted">
-                  Active Palette
-                </div>
-                <div className="mt-1 uppercase text-z-accent">
-                  {adjustments.colormap} {adjustments.invert ? "(Inverted)" : ""}
-                </div>
-              </div>
-            </div>
-
-            {!hasDepthResult ? (
-              <p className="rounded border border-dashed border-z-border bg-z-bg p-3 text-xs text-z-text-secondary">
-                Generate a Depth Anything 3 prediction (or import a depth map) first to enable export rendering.
-              </p>
-            ) : null}
-
-            {errorMessage ? (
-              <div
-                role="alert"
-                className="rounded border border-z-error/40 bg-z-error/10 p-3 text-xs text-z-error"
-              >
-                {errorMessage}
-              </div>
-            ) : null}
-
-            {lastExport ? (
-              <div className="flex items-center justify-between gap-2 rounded border border-z-accent/40 bg-z-accent/10 px-3 py-2.5 text-xs text-z-text-primary">
-                <span className="inline-flex items-center gap-2 truncate font-mono text-[11px]">
-                  <CheckCircle2 className="h-4 w-4 shrink-0 text-z-accent" aria-hidden="true" />
-                  <span className="truncate">{lastExport.filename}</span>
-                </span>
-                <a
-                  href={getExportDownloadUrl(lastExport.id)}
-                  download={lastExport.filename}
-                  className="shrink-0 font-mono text-[11px] uppercase text-z-accent underline"
+        {/* Layout Selection */}
+        <div className="space-y-1.5">
+          <span className="block font-mono text-[10px] uppercase tracking-[0.1em] text-z-text-muted">
+            Composition Layout
+          </span>
+          <div className="grid grid-cols-2 gap-2">
+            {(
+              [
+                {
+                  id: "depth_only",
+                  label: "Depth Map Only",
+                  note: "1:1 aspect ratio match",
+                },
+                {
+                  id: "side_by_side",
+                  label: "Side-by-Side",
+                  note: "Source RGB + Graded Depth",
+                },
+              ] as const
+            ).map((item) => {
+              const active = layout === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setLayout(item.id)}
+                  className={cn(
+                    "rounded border p-2.5 text-left transition-colors cursor-pointer",
+                    active
+                      ? "border-z-accent bg-z-elevated"
+                      : "border-z-border bg-z-bg hover:border-z-border-strong"
+                  )}
                 >
-                  Download Again
-                </a>
+                  <div className="font-mono text-xs font-medium text-z-text-primary">
+                    {item.label}
+                  </div>
+                  <div className="mt-0.5 font-mono text-[10px] text-z-text-muted">
+                    {item.note}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Video-Specific Temporal Mode & Audio Passthrough */}
+        {mediaType === "video" ? (
+          <div className="space-y-2.5 rounded border border-z-border bg-z-bg p-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-mono text-[10px] uppercase tracking-[0.1em] text-z-text-muted">
+                Temporal Consistency Output
+              </span>
+              <div className="inline-flex rounded border border-z-border bg-z-surface p-0.5 font-mono text-[10px]">
+                <button
+                  type="button"
+                  onClick={() => setVideoOutputMode("stabilized")}
+                  className={cn(
+                    "rounded px-2 py-0.5 uppercase cursor-pointer",
+                    effectiveVideoMode === "stabilized"
+                      ? "bg-z-elevated text-z-accent"
+                      : "text-z-text-secondary"
+                  )}
+                >
+                  Stabilized
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVideoOutputMode("raw")}
+                  className={cn(
+                    "rounded px-2 py-0.5 uppercase cursor-pointer",
+                    effectiveVideoMode === "raw"
+                      ? "bg-z-elevated text-z-accent"
+                      : "text-z-text-secondary"
+                  )}
+                >
+                  Raw
+                </button>
               </div>
+            </div>
+
+            {hasAudio && videoFormat !== "png_sequence_zip" ? (
+              <label className="flex items-center justify-between gap-2 border-t border-z-border pt-2 text-xs text-z-text-secondary cursor-pointer">
+                <span>Preserve original audio stream</span>
+                <input
+                  type="checkbox"
+                  checked={preserveAudio}
+                  onChange={(e) => setPreserveAudio(e.target.checked)}
+                  className="h-4 w-4 accent-[#B5F36D]"
+                />
+              </label>
             ) : null}
-          </>
-        )}
+          </div>
+        ) : null}
+
+        {/* Output Summary */}
+        <div className="grid grid-cols-2 gap-2.5 font-mono text-xs">
+          <div className="rounded border border-z-border bg-z-bg p-3">
+            <div className="text-[10px] uppercase text-z-text-muted">
+              Output Dimensions
+            </div>
+            <div className="mt-1 text-z-text-primary tabular-nums">
+              {outWidth && outHeight ? `${outWidth} × ${outHeight}px` : "Original Resolution"}
+            </div>
+          </div>
+          <div className="rounded border border-z-border bg-z-bg p-3">
+            <div className="text-[10px] uppercase text-z-text-muted">
+              Active Palette
+            </div>
+            <div className="mt-1 uppercase text-z-accent">
+              {adjustments.colormap} {adjustments.invert ? "(Inverted)" : ""}
+            </div>
+          </div>
+        </div>
+
+        {!hasDepthResult ? (
+          <p className="rounded border border-dashed border-z-border bg-z-bg p-3 text-xs text-z-text-secondary">
+            Generate a Depth Anything 3 prediction first to enable export rendering.
+          </p>
+        ) : null}
+
+        {errorMessage ? (
+          <div
+            role="alert"
+            className="rounded border border-z-error/40 bg-z-error/10 p-3 text-xs text-z-error"
+          >
+            {errorMessage}
+          </div>
+        ) : null}
+
+        {lastExport ? (
+          <div className="flex items-center justify-between gap-2 rounded border border-z-accent/40 bg-z-accent/10 px-3 py-2.5 text-xs text-z-text-primary">
+            <span className="inline-flex items-center gap-2 truncate font-mono text-[11px]">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-z-accent" aria-hidden="true" />
+              <span className="truncate">{lastExport.filename}</span>
+            </span>
+            <a
+              href={getExportDownloadUrl(lastExport.id)}
+              download={lastExport.filename}
+              className="shrink-0 font-mono text-[11px] uppercase text-z-accent underline"
+            >
+              Download Again
+            </a>
+          </div>
+        ) : null}
 
         <div className="flex justify-end gap-2 border-t border-z-border pt-4">
           <Button variant="secondary" size="sm" onClick={onClose}>
@@ -324,7 +406,7 @@ export function ExportDialog({
             {exportMutation.isPending ? (
               <>
                 <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                Rendering Full-Res...
+                {mediaType === "video" ? "Muxing Video..." : "Rendering Full-Res..."}
               </>
             ) : (
               <>

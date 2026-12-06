@@ -148,6 +148,11 @@ class MediaAsset(Base):
     duration_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
     fps: Mapped[float | None] = mapped_column(Float, nullable=True)
     frame_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    video_codec: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    audio_codec: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    has_audio: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_vfr: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    strip_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utc_now, nullable=False
     )
@@ -194,6 +199,14 @@ class DepthResult(Base):
     max_depth: Mapped[float | None] = mapped_column(Float, nullable=True)
     inference_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     vram_peak_mb: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    frame_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    fps: Mapped[float | None] = mapped_column(Float, nullable=True)
+    duration_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
+    stabilization_mode: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    preview_video_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    preview_raw_video_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    frames_dir_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    strip_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utc_now, nullable=False
     )
@@ -238,6 +251,12 @@ class EditorSettings(Base):
     preferred_device: Mapped[str] = mapped_column(String(16), default="cuda", nullable=False)
     presets_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
     temporal_smoothing: Mapped[float] = mapped_column(Float, default=0.25, nullable=False)
+    video_fps_mode: Mapped[str] = mapped_column(String(24), default="original", nullable=False)
+    stabilization_mode: Mapped[str] = mapped_column(
+        String(24), default="stabilized", nullable=False
+    )
+    trim_start: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    trim_end: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utc_now, nullable=False
     )

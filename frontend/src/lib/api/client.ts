@@ -1,6 +1,6 @@
 import type {
   AuthSessionResponse,
-  CreateImageExportInput,
+  CreateProjectExportInput,
   DepthResultRead,
   EditorSettingsRead,
   EditorSettingsUpdateInput,
@@ -399,9 +399,9 @@ export function subscribeToJobEvents(
   };
 }
 
-export async function createProjectImageExport(
+export async function createProjectExport(
   projectId: string,
-  input: CreateImageExportInput
+  input: CreateProjectExportInput
 ): Promise<ExportRecordRead> {
   return apiRequest<ExportRecordRead>(
     `/projects/${encodeURIComponent(projectId)}/exports`,
@@ -411,6 +411,8 @@ export async function createProjectImageExport(
     }
   );
 }
+
+export const createProjectImageExport = createProjectExport;
 
 export function getExportDownloadUrl(exportId: string): string {
   return `${resolveApiV1Url()}/exports/${encodeURIComponent(exportId)}/download`;

@@ -200,7 +200,26 @@ export function EditorLeftPanel({
                       {sourceAsset.fps ? (
                         <div>
                           <dt className="inline text-z-text-muted">FPS </dt>
-                          <dd className="inline">{sourceAsset.fps.toFixed(1)}</dd>
+                          <dd className="inline">
+                            {sourceAsset.fps.toFixed(1)}
+                            {sourceAsset.is_vfr ? " (VFR)" : ""}
+                          </dd>
+                        </div>
+                      ) : null}
+                      {sourceAsset.video_codec ? (
+                        <div>
+                          <dt className="inline text-z-text-muted">CODEC </dt>
+                          <dd className="inline uppercase">{sourceAsset.video_codec}</dd>
+                        </div>
+                      ) : null}
+                      {projectMediaType === "video" ? (
+                        <div>
+                          <dt className="inline text-z-text-muted">AUDIO </dt>
+                          <dd className="inline uppercase">
+                            {sourceAsset.has_audio
+                              ? sourceAsset.audio_codec ?? "YES"
+                              : "NONE"}
+                          </dd>
                         </div>
                       ) : null}
                     </dl>
@@ -292,9 +311,11 @@ export function EditorLeftPanel({
                           </p>
                           <p className="font-mono text-[10px] text-z-text-muted tabular-nums">
                             {result.process_res}px
-                            {result.inference_ms !== null
-                              ? ` · ${result.inference_ms === 0 ? "cached" : `${result.inference_ms}ms`}`
-                              : ` · ${result.normalization_mode}`}
+                            {result.frame_count
+                              ? ` · ${result.frame_count}f @ ${(result.fps ?? 24).toFixed(0)}fps`
+                              : result.inference_ms !== null
+                                ? ` · ${result.inference_ms === 0 ? "cached" : `${result.inference_ms}ms`}`
+                                : ` · ${result.normalization_mode}`}
                           </p>
                         </div>
                       </button>
@@ -423,9 +444,11 @@ export function EditorLeftPanel({
                       {job.stage}
                       {job.cache_hit
                         ? " · cache hit"
-                        : job.progress_mode === "determinate"
-                          ? ` · ${Math.round(job.progress_pct)}%`
-                          : ""}
+                        : job.job_type === "video_depth"
+                          ? ` · ${job.processed_frames ?? 0}/${job.total_frames ?? 1} frames (${Math.round(job.progress_pct)}%)`
+                          : job.progress_mode === "determinate"
+                            ? ` · ${Math.round(job.progress_pct)}%`
+                            : ""}
                     </p>
                     {job.error_message ? (
                       <p className="mt-1 text-[10px] text-z-error">

@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     # Application
     app_name: str = "Zepthify API"
     app_env: str = "development"
-    app_version: str = "0.3.0"
+    app_version: str = "0.4.0"
     debug: bool = True
     api_v1_prefix: str = "/api/v1"
 
@@ -79,11 +79,12 @@ class Settings(BaseSettings):
     video_chunk_size_mono_large: int = 2
     video_chunk_overlap: int = 2
 
-    # Media & FFmpeg
+    # Media & FFmpeg / FFprobe
     ffmpeg_binary: str = ""
+    ffprobe_binary: str = ""
     max_image_upload_mb: int = 50
     max_video_upload_mb: int = 500
-    max_video_duration_seconds: int = 120
+    max_video_duration_seconds: int = 60
 
     def resolve_path(self, path_value: Path) -> Path:
         """Resolve relative storage paths against BACKEND_ROOT."""

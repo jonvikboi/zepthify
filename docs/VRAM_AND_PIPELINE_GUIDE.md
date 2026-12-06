@@ -62,5 +62,36 @@ Both browser 2D Canvas preview (`frontend/src/lib/depth-luts.ts`) and backend fu
 ### Observed Hardware Limitations & Safe Bounds
 1. **Why `DA3Mono-Large` is capped at `896px`:** At `896px`, `DA3Mono-Large` reserves `2724 MiB` (`2324 MiB` free remaining). Capping `DA3Mono-Large` at `896px` preserves `> 2 GB` of safety margin when browsers, displays, or video decoders share the 6 GB laptop GPU.
 2. **First-time Checkpoint Download:** Uncached checkpoints download once into `storage/models/` (`DA3-Small` ~`19s`, `DA3-Base` ~`48s`, `DA3Mono-Large` ~`111s` on unauthenticated Hugging Face Hub). Subsequent runs load directly from local NVMe disk in `1.0–3.6 s` with full offline `local_files_only=True` fallback.
-3. **Single-Image Indeterminate Progress:** Because Depth Anything 3 executes single-image ViT + DPT inference as one atomic CUDA forward pass, job progress reports real execution stages (`validating_input` -> `checking_cache` -> `loading_model` -> `running_inference` -> `postprocessing` -> `saving_artifacts`) rather than fabricated percentages.
-4. **Video Pipeline Status:** Multi-frame sliding-window video depth inference and FFmpeg video export muxing remain scheduled for Phase 6.
+3. **Single-Image Indeterminate vs Video Determinate Progress:** Single-image ViT + DPT inference runs as one atomic CUDA forward pass (`progress_mode: "indeterminate"`), whereas sequential video inference reports exact frame counts (`processed_frames / total_frames`, `progress_mode: "determinate"`).
+
+---
+
+## 4. Video Depth Estimation, VFR-to-CFR Timing & Temporal Consistency (Phase 6)
+
+### Incremental Decode & VFR-to-CFR Timing Conversion
+- **Supported Containers:** `MP4`, `WebM`, `MOV` (and `MKV`) validated via `ffprobe` + `ffmpeg` decode sanity checks up to an initial **`60`-second** maximum duration (`MAX_VIDEO_DURATION_SECONDS=60`).
+- **Incremental Streaming (`O(1)` RAM / VRAM):** `backend/app/processing/video/pipeline.py` reads one `rgb24` frame at a time from an FFmpeg stdout pipe and runs sequential `batch_size = 1` inference (`depth-anything/DA3-SMALL` at `504px` default). No GPU tensors are retained across frames (`allocated_mb` remains flat at `140 MiB` before and after multi-second clips).
+- **Explicit VFR-to-CFR Conversion:** Mobile and screen-recorded clips frequently use Variable Frame Rate (VFR). During FFmpeg decoding, Zepthify applies `-fps_mode cfr -vf fps=<effective_fps>` (`original`, `24`, `15`, or `12` FPS), mapping frame `k` deterministically to wall-clock timestamp `trim_start + k / effective_fps`. This preserves exact clip duration `(trim_end - trim_start)` and synchronization with the original audio stream (`was_vfr_converted` recorded in `manifest.json`).
+- **Intermediate Frame Cache:** Lossless 16-bit per-frame inverse-depth PNGs + luma thumbnails + dual fast-scrub grayscale H.264 previews (`_preview_stab.mp4` and `_preview_raw.mp4`) are stored under `storage/cache/depth/<project_id>/`, so changing colormaps, tonal adjustments, or switching between `Stabilized` and `Raw (Unstabilized)` never reruns Depth Anything 3.
+
+### Scene-Aware Temporal Consistency & Remaining Monocular Limitations
+`backend/app/processing/video/stabilizer.py` (`TemporalDepthStabilizer`) mitigates frame-to-frame monocular scale drift via four stages:
+1. **Scene-Cut Reset:** Combines downsampled `64×36` luma MAD and 16-bin histogram L1 distance (`scene_cut_threshold = 0.28`) to reset temporal state immediately at shot cuts (preventing cross-shot ghosting).
+2. **Low-Motion Affine Scale-Shift Alignment:** Matches median/IQR inverse depth on static background pixels (`|ΔY| < 0.08`) against the prior aligned frame, gently damped (`0.90`) toward unity to prevent multi-second camera-dolly drift.
+3. **Rolling Shot-Level Percentile Normalization:** Smooths `[p1, p99]` bounds over time (`alpha = 0.20`) so small objects entering/exiting frame edges do not cause global brightness pumping.
+4. **Motion-Gated Bilateral Temporal EMA:** Applies `temporal_smoothing` weighted by `exp(-(ΔY/σ_y)^2 - (ΔD/σ_d)^2)` so static backgrounds stabilize while moving foreground subjects snap cleanly without ghost trails or lag.
+
+**Remaining Artifacts & Honest Limitations:**
+- Monocular per-frame inference does not solve 3D multi-view geometry: fast disocclusions, reflective/transparent surfaces, heavy motion blur, or scenes dominated by a single large moving subject (>80% of frame) can still exhibit subtle local depth shimmer or scale shifts.
+- Users can toggle **Raw (Unstabilized)** at any time in both the live viewport and final video exports (`MP4`, `WebM`, `PNG Sequence ZIP`) to inspect or deliver unmediated per-frame DA3 predictions.
+
+### Measured RTX 4050 Video Benchmark Results (`scripts/benchmark_video_gpu.py`)
+
+> Executed on NVIDIA GeForce RTX 4050 Laptop GPU (`DA3-SMALL @ 504px`, `bfloat16`, `batch_size = 1`, raw data in `docs/benchmarks/video_gpu_benchmark_latest.json`):
+
+| Test Clip | Container & Aspect | FPS (`src -> proc`) | Frames | Duration (`src -> exp`) | DA3 Mean (`ms/f`) | Pipeline (`fps`) | Alloc Before -> After (`MiB`) | Peak Alloc / Res (`MiB`) | Scene Cuts |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `landscape_16x9_mp4_24fps_cut` | MP4 `1280×720` (`16:9` + AAC) | `24 -> 24` | `48` | `2.0s -> 2.0s` | `142.2` | `4.00` | `140 -> 140` | `225 / 288` | `[0, 24]` |
+| `portrait_9x16_webm_30fps` | WebM `720×1280` (`9:16`) | `30 -> 30` | `45` | `1.5s -> 1.5s` | `78.6` | `5.89` | `140 -> 140` | `225 / 288` | `[0]` |
+| `classic_4x3_mov_15fps` | MOV `640×480` (`4:3`) | `15 -> 15` | `30` | `2.0s -> 2.0s` | `83.1` | `6.63` | `140 -> 140` | `257 / 360` | `[0]` |
+| `landscape_reduced_30_to_15fps` | MP4 `1280×720` (`16:9` + AAC) | `30 -> 15` | `30` | `2.0s -> 2.0s` | `69.2` | `6.64` | `140 -> 140` | `225 / 360` | `[0]` |

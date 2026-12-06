@@ -75,12 +75,19 @@ def sniff_mime_type(header_bytes: bytes, declared_mime: str | None, filename: st
         brand = header_bytes[8:12]
         if brand in (b"heic", b"heix", b"hevc", b"mif1", b"msf1"):
             return "image/heic"
-        if brand == b"qt  ":
+        if brand == b"qt  " or filename.lower().endswith(".mov"):
             return "video/quicktime"
         return "video/mp4"
+    if len(header_bytes) >= 8 and header_bytes[4:8] in (b"moov", b"wide", b"free", b"mdat"):
+        if filename.lower().endswith(".mov") or declared_mime == "video/quicktime":
+            return "video/quicktime"
     if header_bytes.startswith(b"\x1a\x45\xdf\xa3"):
         lower_name = filename.lower()
-        if lower_name.endswith(".webm") or declared_mime == "video/webm":
+        if (
+            b"webm" in header_bytes[:64].lower()
+            or lower_name.endswith(".webm")
+            or declared_mime == "video/webm"
+        ):
             return "video/webm"
         return "video/x-matroska"
     return None

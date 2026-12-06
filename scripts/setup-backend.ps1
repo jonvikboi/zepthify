@@ -65,4 +65,15 @@ else {
     & $VenvPython -m pip install --no-deps --no-build-isolation -e $VendorDa3Dir
 }
 
+# 5. Provision FFmpeg + FFprobe in .tools/ffmpeg/bin if ffprobe is not on PATH
+$ToolsFfmpegBin = Join-Path $RepoRoot ".tools\ffmpeg\bin"
+if (-not (Get-Command ffprobe -ErrorAction SilentlyContinue) -and -not (Test-Path (Join-Path $ToolsFfmpegBin "ffprobe.exe"))) {
+    Write-Host "==> Provisioning static FFmpeg + FFprobe into .tools/ffmpeg/bin..." -ForegroundColor Cyan
+    New-Item -ItemType Directory -Force -Path $ToolsFfmpegBin | Out-Null
+    $ZipPath = Join-Path $RepoRoot ".tools\ffmpeg.zip"
+    curl.exe -fL -s -o $ZipPath "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
+    & $VenvPython -c "import zipfile, shutil; from pathlib import Path; z = Path(r'$ZipPath'); out = Path(r'$ToolsFfmpegBin'); zf = zipfile.ZipFile(z); [shutil.copyfileobj(zf.open(m), open(out / Path(m).name, 'wb')) for m in zf.namelist() if m.endswith(('bin/ffmpeg.exe', 'bin/ffprobe.exe'))]; zf.close(); z.unlink()"
+    Write-Host "    Provisioned ffmpeg.exe and ffprobe.exe" -ForegroundColor Green
+}
+
 Write-Host "==> [Zepthify] Backend setup complete." -ForegroundColor Green

@@ -35,9 +35,15 @@ import { resolveApiAssetUrl } from "@/lib/api/client";
 import { renderGradedDepthToCanvas } from "@/lib/depth-luts";
 import { useEditorStore, type ViewportMode } from "@/stores/editor-store";
 import { cn } from "@/lib/utils";
-import type { DepthAdjustments, MediaAssetRead, ProjectMediaType } from "@/types/api";
+import type {
+  DepthAdjustments,
+  DepthResultRead,
+  MediaAssetRead,
+  ProjectMediaType,
+} from "@/types/api";
 
 const DEV_FIXTURE_DEPTH_URL = "/demo/hero-corridor-depth.jpg";
+const MAX_VIDEO_CANVAS_PREVIEW_DIM = 640;
 
 interface GradedDepthCanvasProps {
   depthUrl: string;
@@ -115,9 +121,159 @@ function GradedDepthCanvas({
   );
 }
 
+interface VideoGradedDepthCanvasProps {
+  depthVideoUrl: string;
+  masterVideoRef: RefObject<HTMLVideoElement | null>;
+  adjustments: DepthAdjustments;
+  isPlaying: boolean;
+  playbackRate: number;
+  currentTime: number;
+  depthClipOffsetSec?: number;
+  className?: string;
+}
+
+/**
+ * Synchronized real-time HTML5 2D Canvas renderer for video depth previews.
+ * Decodes lightweight grayscale preview H.264 frames (`<= 640px` scratch buffer)
+ * so palette & adjustment edits render at 60 FPS without rerunning DA3.
+ */
+function VideoGradedDepthCanvas({
+  depthVideoUrl,
+  masterVideoRef,
+  adjustments,
+  isPlaying,
+  playbackRate,
+  currentTime,
+  depthClipOffsetSec = 0,
+  className,
+}: VideoGradedDepthCanvasProps) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const depthVideoRef = useRef<HTMLVideoElement>(null);
+  const scratchRef = useRef<HTMLCanvasElement | null>(null);
+  const adjustmentsRef = useRef<DepthAdjustments>(adjustments);
+
+  useEffect(() => {
+    adjustmentsRef.current = adjustments;
+  }, [adjustments]);
+
+  const drawCurrentVideoFrame = useCallback(() => {
+    const vid = depthVideoRef.current;
+    const canvas = canvasRef.current;
+    if (!vid || !canvas || vid.readyState < 2 || !vid.videoWidth || !vid.videoHeight) {
+      return;
+    }
+
+    const scale = Math.min(
+      1,
+      MAX_VIDEO_CANVAS_PREVIEW_DIM / Math.max(vid.videoWidth, vid.videoHeight)
+    );
+    const w = Math.max(2, Math.round(vid.videoWidth * scale));
+    const h = Math.max(2, Math.round(vid.videoHeight * scale));
+
+    let scratch = scratchRef.current;
+    if (!scratch) {
+      scratch = document.createElement("canvas");
+      scratchRef.current = scratch;
+    }
+    if (scratch.width !== w || scratch.height !== h) {
+      scratch.width = w;
+      scratch.height = h;
+    }
+    const sctx = scratch.getContext("2d", { willReadFrequently: true });
+    if (!sctx) return;
+
+    sctx.drawImage(vid, 0, 0, w, h);
+    const rgba = sctx.getImageData(0, 0, w, h).data;
+    const lum = new Uint8Array(w * h);
+    for (let i = 0, p = 0; i < lum.length; i++, p += 4) {
+      lum[i] = rgba[p]; // Grayscale H.264 R==G==B
+    }
+
+    renderGradedDepthToCanvas(canvas, lum, w, h, adjustmentsRef.current);
+  }, []);
+
+  // Sync playback rate & play/pause state with master transport
+  useEffect(() => {
+    const dvid = depthVideoRef.current;
+    if (!dvid) return;
+    dvid.playbackRate = playbackRate;
+    if (isPlaying) {
+      const masterT = masterVideoRef.current?.currentTime ?? currentTime;
+      const targetT = Math.max(0, masterT - depthClipOffsetSec);
+      if (Number.isFinite(dvid.duration) && dvid.duration > 0) {
+        dvid.currentTime = Math.min(dvid.duration - 0.01, targetT);
+      }
+      void dvid.play().catch(() => {});
+    } else {
+      dvid.pause();
+    }
+  }, [isPlaying, playbackRate, depthClipOffsetSec, masterVideoRef, currentTime]);
+
+  // Keep paused/scrubbed position locked to master currentTime
+  useEffect(() => {
+    const dvid = depthVideoRef.current;
+    if (!dvid) return;
+    const masterT = masterVideoRef.current?.currentTime ?? currentTime;
+    const targetT = Math.max(0, masterT - depthClipOffsetSec);
+    const clamped =
+      Number.isFinite(dvid.duration) && dvid.duration > 0
+        ? Math.min(Math.max(0, dvid.duration - 0.005), targetT)
+        : targetT;
+    const drift = Math.abs(dvid.currentTime - clamped);
+    if ((!isPlaying && drift > 0.008) || (isPlaying && drift > 0.08)) {
+      try {
+        dvid.currentTime = clamped;
+      } catch {
+        // Ignore seek before metadata ready
+      }
+    }
+  }, [currentTime, isPlaying, depthClipOffsetSec, masterVideoRef]);
+
+  // Continuous RAF loop during active playback
+  useEffect(() => {
+    if (!isPlaying) return;
+    let rafId = 0;
+    const tick = () => {
+      drawCurrentVideoFrame();
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [isPlaying, drawCurrentVideoFrame]);
+
+  // Redraw immediately when adjustments change while paused
+  useEffect(() => {
+    drawCurrentVideoFrame();
+  }, [adjustments, depthVideoUrl, drawCurrentVideoFrame]);
+
+  return (
+    <>
+      <video
+        ref={depthVideoRef}
+        src={depthVideoUrl}
+        crossOrigin="use-credentials"
+        muted
+        playsInline
+        preload="auto"
+        onLoadedData={drawCurrentVideoFrame}
+        onSeeked={drawCurrentVideoFrame}
+        className="sr-only pointer-events-none absolute h-0 w-0 opacity-0"
+        aria-hidden="true"
+      />
+      <canvas
+        ref={canvasRef}
+        role="img"
+        aria-label={`Synchronized ${adjustments.colormap} video depth preview`}
+        className={cn("block h-full w-full object-contain", className)}
+      />
+    </>
+  );
+}
+
 interface EditorViewportProps {
   projectMediaType: ProjectMediaType;
   sourceAsset: MediaAssetRead | null;
+  activeDepthResult?: DepthResultRead | null;
   videoRef: RefObject<HTMLVideoElement | null>;
   isUploading: boolean;
   uploadError: string | null;
@@ -130,6 +286,7 @@ interface EditorViewportProps {
 export function EditorViewport({
   projectMediaType,
   sourceAsset,
+  activeDepthResult = null,
   videoRef,
   isUploading,
   uploadError,
@@ -157,12 +314,15 @@ export function EditorViewport({
   const checkerboard = useEditorStore((s) => s.checkerboard);
   const toggleCheckerboard = useEditorStore((s) => s.toggleCheckerboard);
   const adjustments = useEditorStore((s) => s.adjustments);
+  const aiConfig = useEditorStore((s) => s.aiConfig);
   const activeDepthResultId = useEditorStore((s) => s.activeDepthResultId);
   const useDevFixtureDepth = useEditorStore((s) => s.useDevFixtureDepth);
   const setUseDevFixtureDepth = useEditorStore((s) => s.setUseDevFixtureDepth);
 
   // Video sync hooks
   const isPlaying = useEditorStore((s) => s.isPlaying);
+  const isMuted = useEditorStore((s) => s.isMuted);
+  const currentTime = useEditorStore((s) => s.currentTime);
   const playbackRate = useEditorStore((s) => s.playbackRate);
   const trimStart = useEditorStore((s) => s.trimStart);
   const trimEnd = useEditorStore((s) => s.trimEnd);
@@ -180,11 +340,26 @@ export function EditorViewport({
     ? resolveApiAssetUrl(`/api/v1/media/${sourceAsset.id}/source`)
     : null;
 
-  const activeDepthUrl = useDevFixtureDepth
+  const isVideoDepthResult = Boolean(
+    !useDevFixtureDepth &&
+      projectMediaType === "video" &&
+      activeDepthResult?.has_video_preview &&
+      activeDepthResultId
+  );
+
+  const activeVideoDepthUrl = isVideoDepthResult
+    ? resolveApiAssetUrl(
+        `/api/v1/depth-results/${activeDepthResultId}/video-preview?mode=${aiConfig.stabilization_mode}`
+      )
+    : null;
+
+  const activeImageDepthUrl = useDevFixtureDepth
     ? DEV_FIXTURE_DEPTH_URL
-    : activeDepthResultId
+    : activeDepthResultId && !isVideoDepthResult
       ? resolveApiAssetUrl(`/api/v1/depth-results/${activeDepthResultId}/preview`)
       : null;
+
+  const hasAnyDepthLayer = Boolean(activeVideoDepthUrl || activeImageDepthUrl);
 
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     multiple: false,
@@ -219,17 +394,21 @@ export function EditorViewport({
     return () => document.removeEventListener("fullscreenchange", onFsChange);
   }, []);
 
-  // Keep HTML5 <video> synced with Zustand playback state
+  // Keep master HTML5 <video> synced with Zustand playback & mute state
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
     video.playbackRate = playbackRate;
+    video.muted = isMuted;
     if (isPlaying) {
+      if (trimEnd > 0 && video.currentTime >= trimEnd - 0.02) {
+        video.currentTime = trimStart;
+      }
       void video.play().catch(() => setIsPlaying(false));
     } else {
       video.pause();
     }
-  }, [isPlaying, playbackRate, videoRef, setIsPlaying]);
+  }, [isPlaying, isMuted, playbackRate, trimStart, trimEnd, videoRef, setIsPlaying]);
 
   const toggleFullscreen = useCallback(async () => {
     if (!viewportRootRef.current) return;
@@ -296,7 +475,7 @@ export function EditorViewport({
     }
   };
 
-  const renderSourceElement = () => {
+  const renderSourceElement = (hiddenClockOnly = false) => {
     if (!sourceUrl || !sourceAsset) return null;
 
     if (projectMediaType === "video") {
@@ -305,25 +484,39 @@ export function EditorViewport({
           ref={videoRef}
           src={sourceUrl}
           crossOrigin="use-credentials"
+          muted={isMuted}
           playsInline
-          preload="metadata"
+          preload="auto"
           onLoadedMetadata={(e) => {
             const vid = e.currentTarget;
-            setVideoMeta(vid.duration || 0, sourceAsset.fps ?? 30);
+            setVideoMeta(
+              vid.duration || sourceAsset.duration_seconds || 0,
+              sourceAsset.fps ?? 30
+            );
           }}
           onTimeUpdate={(e) => {
             const vid = e.currentTarget;
             if (trimEnd > 0 && vid.currentTime >= trimEnd) {
               vid.currentTime = trimStart;
-              if (!isPlaying) vid.pause();
+              setCurrentTime(trimStart);
+              setIsPlaying(false);
+              vid.pause();
+              return;
             }
             setCurrentTime(vid.currentTime);
           }}
           onEnded={() => setIsPlaying(false)}
-          className="block h-full w-full object-contain"
+          className={
+            hiddenClockOnly
+              ? "sr-only pointer-events-none absolute h-0 w-0 opacity-0"
+              : "block h-full w-full object-contain"
+          }
+          aria-hidden={hiddenClockOnly || undefined}
         />
       );
     }
+
+    if (hiddenClockOnly) return null;
 
     return (
       /* eslint-disable-next-line @next/next/no-img-element */
@@ -337,6 +530,31 @@ export function EditorViewport({
     );
   };
 
+  const renderDepthElement = () => {
+    if (activeVideoDepthUrl) {
+      return (
+        <VideoGradedDepthCanvas
+          depthVideoUrl={activeVideoDepthUrl}
+          masterVideoRef={videoRef}
+          adjustments={adjustments}
+          isPlaying={isPlaying}
+          playbackRate={playbackRate}
+          currentTime={currentTime}
+          depthClipOffsetSec={0}
+        />
+      );
+    }
+    if (activeImageDepthUrl) {
+      return (
+        <GradedDepthCanvas
+          depthUrl={activeImageDepthUrl}
+          adjustments={adjustments}
+        />
+      );
+    }
+    return renderMissingDepthNotice();
+  };
+
   const renderMissingDepthNotice = () => (
     <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-z-bg/95 p-6 text-center">
       <Layers className="h-6 w-6 text-z-text-muted" aria-hidden="true" />
@@ -345,13 +563,11 @@ export function EditorViewport({
           {isGeneratingDepth ? "Generating Depth Map..." : "No depth map attached yet"}
         </p>
         <p className="max-w-xs text-xs leading-relaxed text-z-text-secondary">
-          {projectMediaType === "image"
-            ? "Run local Depth Anything 3 inference, import an external depth map, or enable the labeled Dev Fixture."
-            : "Import an existing depth map PNG/JPG or enable the explicitly labeled Dev Fixture."}
+          Run local Depth Anything 3 {projectMediaType} inference, import an external depth map, or enable the labeled Dev Fixture.
         </p>
       </div>
       <div className="flex flex-wrap justify-center gap-2">
-        {projectMediaType === "image" && onGenerateDepth ? (
+        {onGenerateDepth ? (
           <Button
             variant="primary"
             size="sm"
@@ -560,14 +776,14 @@ export function EditorViewport({
             <div className="space-y-1.5">
               <h2 className="font-display text-lg font-medium text-z-text-primary">
                 {isUploading
-                  ? "Uploading media to local storage..."
+                  ? "Validating & uploading media..."
                   : isDragActive
                     ? `Drop ${projectMediaType} file to import`
                     : `Drop your ${projectMediaType} here, or click to browse`}
               </h2>
               <p className="text-xs text-z-text-secondary">
                 {projectMediaType === "video"
-                  ? "Supports MP4, MOV, WebM, and MKV. Saved locally inside storage/uploads."
+                  ? "Supports MP4, WebM, and MOV (up to 60s). Verified locally via FFprobe."
                   : "Supports JPEG, PNG, WebP, TIFF, and HEIC. Saved locally inside storage/uploads."}
               </p>
             </div>
@@ -595,11 +811,19 @@ export function EditorViewport({
             isPanning ? "cursor-grabbing" : "cursor-grab"
           )}
         >
-          {/* Dev Fixture Transparent Disclosure Pill */}
+          {/* Active Mode Disclosure Badges */}
           {useDevFixtureDepth && viewMode !== "original" ? (
             <div className="pointer-events-none absolute left-3 top-3 z-20">
               <Badge variant="placeholder" className="border-amber-400/50 text-amber-300">
                 DEV FIXTURE DEPTH · NOT AI GENERATED
+              </Badge>
+            </div>
+          ) : isVideoDepthResult && viewMode !== "original" ? (
+            <div className="pointer-events-none absolute left-3 top-3 z-20">
+              <Badge variant="outline" className="bg-z-bg/85 text-[10px]">
+                {aiConfig.stabilization_mode === "raw"
+                  ? "RAW UNSTABILIZED PREVIEW"
+                  : "TEMPORALLY STABILIZED PREVIEW"}
               </Badge>
             </div>
           ) : null}
@@ -635,45 +859,33 @@ export function EditorViewport({
           >
             {viewMode === "original" ? (
               <div className="relative h-full w-full overflow-hidden rounded border border-z-border bg-z-bg">
-                {renderSourceElement()}
+                {renderSourceElement(false)}
               </div>
             ) : null}
 
             {viewMode === "depth" ? (
               <div className="relative h-full w-full overflow-hidden rounded border border-z-border bg-z-bg">
-                {activeDepthUrl ? (
-                  <GradedDepthCanvas
-                    depthUrl={activeDepthUrl}
-                    adjustments={adjustments}
-                  />
-                ) : (
-                  renderMissingDepthNotice()
-                )}
+                {/* Keep master video mounted invisibly so audio & transport stay synchronized */}
+                {projectMediaType === "video" ? renderSourceElement(true) : null}
+                {renderDepthElement()}
               </div>
             ) : null}
 
             {viewMode === "side-by-side" ? (
               <div className="grid h-full w-full grid-cols-1 gap-2 sm:grid-cols-2">
                 <div className="relative overflow-hidden rounded border border-z-border bg-z-bg">
-                  {renderSourceElement()}
+                  {renderSourceElement(false)}
                   <span className="pointer-events-none absolute left-2 top-2 rounded border border-z-border bg-z-bg/90 px-2 py-0.5 font-mono text-[10px] uppercase text-z-text-primary">
                     Original
                   </span>
                 </div>
                 <div className="relative overflow-hidden rounded border border-z-border bg-z-bg">
-                  {activeDepthUrl ? (
-                    <>
-                      <GradedDepthCanvas
-                        depthUrl={activeDepthUrl}
-                        adjustments={adjustments}
-                      />
-                      <span className="pointer-events-none absolute left-2 top-2 rounded border border-z-accent/50 bg-z-bg/90 px-2 py-0.5 font-mono text-[10px] uppercase text-z-accent">
-                        Depth · {adjustments.colormap}
-                      </span>
-                    </>
-                  ) : (
-                    renderMissingDepthNotice()
-                  )}
+                  {renderDepthElement()}
+                  {hasAnyDepthLayer ? (
+                    <span className="pointer-events-none absolute left-2 top-2 rounded border border-z-accent/50 bg-z-bg/90 px-2 py-0.5 font-mono text-[10px] uppercase text-z-accent">
+                      Depth · {adjustments.colormap}
+                    </span>
+                  ) : null}
                 </div>
               </div>
             ) : null}
@@ -684,23 +896,14 @@ export function EditorViewport({
                 className="relative h-full w-full overflow-hidden rounded border border-z-border bg-z-bg"
               >
                 {/* Right / Underlying Depth Layer */}
-                <div className="absolute inset-0">
-                  {activeDepthUrl ? (
-                    <GradedDepthCanvas
-                      depthUrl={activeDepthUrl}
-                      adjustments={adjustments}
-                    />
-                  ) : (
-                    renderMissingDepthNotice()
-                  )}
-                </div>
+                <div className="absolute inset-0">{renderDepthElement()}</div>
 
                 {/* Left / Clipped Original Layer */}
                 <div
                   className="pointer-events-none absolute inset-0"
                   style={{ clipPath: `inset(0 ${100 - splitPosition}% 0 0)` }}
                 >
-                  {renderSourceElement()}
+                  {renderSourceElement(false)}
                 </div>
 
                 {/* Draggable Split Handle */}

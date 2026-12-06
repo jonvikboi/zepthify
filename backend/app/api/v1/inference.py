@@ -1,4 +1,4 @@
-"""Phase 5 — Depth Anything 3 Models, Background Inference Jobs, SSE Progress & Image Exports."""
+"""Phase 5 & 6 — Depth Anything 3 Models, Image/Video Inference Jobs, SSE Progress & Exports."""
 
 from __future__ import annotations
 
@@ -24,10 +24,21 @@ from app.exports.image_exporter import (
     ImageExportLayout,
     render_image_export_file,
 )
-from app.inference.registry import APPROVED_DA3_MODELS, DEFAULT_IMAGE_MODEL_ID
+from app.exports.video_exporter import (
+    VideoExportFormat,
+    VideoExportLayout,
+    VideoOutputMode,
+    render_video_export_file,
+)
+from app.inference.registry import (
+    APPROVED_DA3_MODELS,
+    DEFAULT_IMAGE_MODEL_ID,
+    DEFAULT_VIDEO_MODEL_ID,
+)
 from app.jobs.manager import JobManager, get_job_manager
 from app.processing.image.luts import SUPPORTED_COLORMAPS, DepthAdjustmentParams
 from app.processing.image.pipeline import ImagePipelineError
+from app.processing.video.pipeline import VideoPipelineError
 from app.projects.service import get_project_for_owner
 from app.storage.manager import StorageManager
 
@@ -35,6 +46,15 @@ models_router = APIRouter(prefix="/models", tags=["models"])
 jobs_router = APIRouter(prefix="/jobs", tags=["jobs"])
 inference_projects_router = APIRouter(prefix="/projects", tags=["inference"])
 exports_download_router = APIRouter(prefix="/exports", tags=["exports"])
+
+AllExportFormats = Literal[
+    "png_16bit",
+    "png_8bit",
+    "tiff_16bit",
+    "mp4_h264",
+    "webm_vp9",
+    "png_sequence_zip",
+]
 
 
 class ModelSpecRead(BaseModel):
@@ -66,6 +86,7 @@ class GpuMemoryTelemetryRead(BaseModel):
 
 class ModelsCatalogResponse(BaseModel):
     default_image_model_id: str
+    default_video_model_id: str
     default_process_res: int
     models: list[ModelSpecRead]
     gpu: GpuMemoryTelemetryRead
@@ -73,12 +94,18 @@ class ModelsCatalogResponse(BaseModel):
 
 class StartDepthJobRequest(BaseModel):
     media_asset_id: str | None = None
-    model_id: str = DEFAULT_IMAGE_MODEL_ID
+    model_id: str | None = None
     process_res: int = Field(default=504, ge=378, le=1008)
     device: Literal["cuda", "cpu"] = "cuda"
     percentile_low: float = Field(default=1.0, ge=0.0, le=49.0)
     percentile_high: float = Field(default=99.0, ge=51.0, le=100.0)
     colorize_preview_colormap: str | None = None
+    fps_mode: Literal["original", "24", "15", "12"] = "original"
+    stabilization_mode: Literal["stabilized", "raw"] = "stabilized"
+    temporal_smoothing: float = Field(default=0.25, ge=0.0, le=0.85)
+    scene_cut_threshold: float = Field(default=0.28, ge=0.05, le=0.90)
+    trim_start: float = Field(default=0.0, ge=0.0, le=60.0)
+    trim_end: float | None = Field(default=None, ge=0.0, le=60.0)
     force_recompute: bool = False
 
 
@@ -97,10 +124,13 @@ class ExportAdjustmentsOverride(BaseModel):
     edge_refinement: float = Field(default=0.0, ge=0.0, le=1.0)
 
 
-class CreateImageExportRequest(BaseModel):
+class CreateProjectExportRequest(BaseModel):
     depth_result_id: str | None = None
-    export_format: ImageExportFormat = "png_16bit"
-    layout: ImageExportLayout = "depth_only"
+    export_format: AllExportFormats = "png_16bit"
+    layout: Literal["depth_only", "side_by_side"] = "depth_only"
+    output_mode: VideoOutputMode = "stabilized"
+    temporal_smoothing: float = Field(default=0.25, ge=0.0, le=0.85)
+    preserve_audio: bool = True
     adjustments: ExportAdjustmentsOverride | None = None
 
 
@@ -116,6 +146,7 @@ def get_models_catalog(
     telemetry = job_mgr.model_manager.get_memory_telemetry()
     return ModelsCatalogResponse(
         default_image_model_id=DEFAULT_IMAGE_MODEL_ID,
+        default_video_model_id=DEFAULT_VIDEO_MODEL_ID,
         default_process_res=504,
         models=[
             ModelSpecRead(
@@ -155,7 +186,7 @@ async def post_unload_resident_model(
     "/{project_id}/depth-jobs",
     response_model=ProcessingJobRead,
     status_code=status.HTTP_202_ACCEPTED,
-    summary="Enqueue a serialized Depth Anything 3 image inference job",
+    summary="Enqueue a serialized Depth Anything 3 image or video inference job",
 )
 def start_project_depth_job(
     project_id: str,
@@ -174,7 +205,7 @@ def start_project_depth_job(
             message=f"Unsupported colormap '{payload.colorize_preview_colormap}'.",
         )
 
-    job = job_mgr.enqueue_image_depth_job(
+    job = job_mgr.enqueue_depth_job(
         db,
         project_id=project_id,
         owner_id=current_user.id,
@@ -185,6 +216,12 @@ def start_project_depth_job(
         percentile_low=payload.percentile_low,
         percentile_high=payload.percentile_high,
         colorize_preview_colormap=payload.colorize_preview_colormap,
+        fps_mode=payload.fps_mode,
+        stabilization_mode=payload.stabilization_mode,
+        temporal_smoothing=payload.temporal_smoothing,
+        scene_cut_threshold=payload.scene_cut_threshold,
+        trim_start=payload.trim_start,
+        trim_end=payload.trim_end,
         force_recompute=payload.force_recompute,
     )
     return ProcessingJobRead.from_orm_row(job)
@@ -193,7 +230,7 @@ def start_project_depth_job(
 @jobs_router.get(
     "/{job_id}",
     response_model=ProcessingJobRead,
-    summary="Retrieve persistent status and stage telemetry for a processing job",
+    summary="Retrieve persistent status and frame/stage telemetry for a processing job",
 )
 def get_job_status(
     job_id: str,
@@ -222,7 +259,7 @@ def cancel_processing_job(
 
 @jobs_router.get(
     "/{job_id}/events",
-    summary="Stream real-time stage-based processing progress via Server-Sent Events (SSE)",
+    summary="Stream real-time stage and frame processing progress via Server-Sent Events (SSE)",
 )
 async def stream_job_progress_events(
     job_id: str,
@@ -231,14 +268,16 @@ async def stream_job_progress_events(
     db: OrmSession = Depends(get_db),
     job_mgr: JobManager = Depends(get_job_manager),
 ) -> StreamingResponse:
-    # Enforce ownership immediately before opening SSE stream
     initial_job = job_mgr.get_job_for_owner(db, job_id=job_id, owner_id=current_user.id)
     initial_payload = ProcessingJobRead.from_orm_row(initial_job)
     owner_id = current_user.id
     session_factory = getattr(job_mgr, "_session_factory", SessionLocal)
 
     async def event_generator() -> AsyncGenerator[str, None]:
-        last_marker = f"{initial_payload.status}:{initial_payload.stage}"
+        last_marker = (
+            f"{initial_payload.status}:{initial_payload.stage}:"
+            f"{initial_payload.processed_frames}/{initial_payload.total_frames}"
+        )
         yield f"event: progress\ndata: {initial_payload.model_dump_json()}\n\n"
 
         if initial_payload.status in ("completed", "failed", "cancelled"):
@@ -263,7 +302,10 @@ async def stream_job_progress_events(
                     break
                 snapshot = ProcessingJobRead.from_orm_row(row)
 
-            marker = f"{snapshot.status}:{snapshot.stage}:{snapshot.result_depth_id}"
+            marker = (
+                f"{snapshot.status}:{snapshot.stage}:"
+                f"{snapshot.processed_frames}/{snapshot.total_frames}:{snapshot.result_depth_id}"
+            )
             if marker != last_marker:
                 last_marker = marker
                 yield f"event: progress\ndata: {snapshot.model_dump_json()}\n\n"
@@ -288,11 +330,11 @@ async def stream_job_progress_events(
     "/{project_id}/exports",
     response_model=ExportRecordRead,
     status_code=status.HTTP_201_CREATED,
-    summary="Render a deterministic full-resolution depth map export from cached prediction",
+    summary="Render a deterministic image or video depth export from cached predictions",
 )
-async def create_project_image_export(
+async def create_project_export(
     project_id: str,
-    payload: CreateImageExportRequest,
+    payload: CreateProjectExportRequest,
     current_user: User = Depends(get_current_user),
     db: OrmSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
@@ -303,12 +345,6 @@ async def create_project_image_export(
         owner_id=current_user.id,
         with_details=True,
     )
-    if project.media_type != "image":
-        raise AppError(
-            status_code=422,
-            code="VALIDATION_ERROR",
-            message="Video export muxing activates in Phase 6. Select an image project.",
-        )
 
     if payload.depth_result_id:
         depth_row = db.scalar(
@@ -346,7 +382,7 @@ async def create_project_image_export(
         raise AppError(
             status_code=404,
             code="MEDIA_NOT_FOUND",
-            message="Original source image for this depth result could not be found.",
+            message="Original source media for this depth result could not be found.",
         )
 
     if payload.adjustments is not None:
@@ -391,36 +427,86 @@ async def create_project_image_export(
     storage.ensure_directories()
     source_path = storage.safe_resolve(storage.uploads_dir, asset_row.storage_key)
 
-    try:
-        rendered = await asyncio.to_thread(
-            render_image_export_file,
-            exports_dir=storage.exports_dir,
-            depth_cache_dir=storage.depth_cache_dir,
-            project_id=project.id,
-            project_name=project.name,
-            source_image_path=source_path,
-            raw_cache_key=depth_row.raw_cache_key,
-            aux_key=depth_row.confidence_key,
-            preview_16bit_key=depth_row.preview_16bit_key,
-            adjustments=adj,
-            export_format=payload.export_format,
-            layout=payload.layout,
+    if project.media_type == "video":
+        video_formats = {"mp4_h264", "webm_vp9", "png_sequence_zip"}
+        chosen_v_fmt: VideoExportFormat = (
+            payload.export_format  # type: ignore[assignment]
+            if payload.export_format in video_formats
+            else "mp4_h264"
         )
-    except ImagePipelineError as exc:
-        raise AppError(status_code=422, code=exc.code, message=exc.message) from exc
+        if not depth_row.frames_dir_key:
+            raise AppError(
+                status_code=422,
+                code="VALIDATION_ERROR",
+                message="Run Depth Anything 3 video inference before exporting video deliverables.",
+            )
+        try:
+            rendered_v = await asyncio.to_thread(
+                render_video_export_file,
+                exports_dir=storage.exports_dir,
+                depth_cache_dir=storage.depth_cache_dir,
+                project_id=project.id,
+                project_name=project.name,
+                source_video_path=source_path,
+                frames_dir_key=depth_row.frames_dir_key,
+                adjustments=adj,
+                export_format=chosen_v_fmt,
+                layout=payload.layout,  # type: ignore[arg-type]
+                output_mode=payload.output_mode,
+                temporal_smoothing=payload.temporal_smoothing,
+                preserve_audio=payload.preserve_audio,
+            )
+        except VideoPipelineError as exc:
+            raise AppError(status_code=422, code=exc.code, message=exc.message) from exc
+
+        export_id = rendered_v.export_id
+        export_format_stored = chosen_v_fmt
+        storage_key = rendered_v.storage_key
+        filename = rendered_v.filename
+        file_size_bytes = rendered_v.file_size_bytes
+    else:
+        image_formats = {"png_16bit", "png_8bit", "tiff_16bit"}
+        chosen_i_fmt: ImageExportFormat = (
+            payload.export_format  # type: ignore[assignment]
+            if payload.export_format in image_formats
+            else "png_16bit"
+        )
+        try:
+            rendered_i = await asyncio.to_thread(
+                render_image_export_file,
+                exports_dir=storage.exports_dir,
+                depth_cache_dir=storage.depth_cache_dir,
+                project_id=project.id,
+                project_name=project.name,
+                source_image_path=source_path,
+                raw_cache_key=depth_row.raw_cache_key,
+                aux_key=depth_row.confidence_key,
+                preview_16bit_key=depth_row.preview_16bit_key,
+                adjustments=adj,
+                export_format=chosen_i_fmt,
+                layout=payload.layout,  # type: ignore[arg-type]
+            )
+        except ImagePipelineError as exc:
+            raise AppError(status_code=422, code=exc.code, message=exc.message) from exc
+
+        export_id = rendered_i.export_id
+        export_format_stored = chosen_i_fmt
+        storage_key = rendered_i.storage_key
+        filename = rendered_i.filename
+        file_size_bytes = rendered_i.file_size_bytes
 
     now = datetime.now(timezone.utc)
     record = ExportRecord(
-        id=rendered.export_id,
+        id=export_id,
         project_id=project.id,
         depth_result_id=depth_row.id,
         job_id=None,
         owner_id=current_user.id,
-        export_format=payload.export_format,
+        export_format=export_format_stored,
         layout=payload.layout,
-        storage_key=rendered.storage_key,
-        filename=rendered.filename,
-        file_size_bytes=rendered.file_size_bytes,
+        storage_key=storage_key,
+        filename=filename,
+        file_size_bytes=file_size_bytes,
         created_at=now,
         updated_at=now,
     )
@@ -459,5 +545,16 @@ def download_export_record(
             message="Export file is missing from local storage.",
         )
 
-    mime = "image/tiff" if record.filename.lower().endswith(".tiff") else "image/png"
+    lower = record.filename.lower()
+    if lower.endswith(".mp4"):
+        mime = "video/mp4"
+    elif lower.endswith(".webm"):
+        mime = "video/webm"
+    elif lower.endswith(".zip"):
+        mime = "application/zip"
+    elif lower.endswith(".tiff"):
+        mime = "image/tiff"
+    else:
+        mime = "image/png"
+
     return FileResponse(path=path, media_type=mime, filename=record.filename)
