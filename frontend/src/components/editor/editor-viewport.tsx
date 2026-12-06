@@ -192,35 +192,38 @@ function VideoGradedDepthCanvas({
     renderGradedDepthToCanvas(canvas, lum, w, h, adjustmentsRef.current);
   }, []);
 
-  // Sync playback rate & play/pause state with master transport
+  // Sync playback rate & play/pause state with master transport (without resetting on every time tick)
   useEffect(() => {
     const dvid = depthVideoRef.current;
     if (!dvid) return;
     dvid.playbackRate = playbackRate;
     if (isPlaying) {
-      const masterT = masterVideoRef.current?.currentTime ?? currentTime;
+      const masterT =
+        masterVideoRef.current?.currentTime ?? useEditorStore.getState().currentTime;
       const targetT = Math.max(0, masterT - depthClipOffsetSec);
       if (Number.isFinite(dvid.duration) && dvid.duration > 0) {
-        dvid.currentTime = Math.min(dvid.duration - 0.01, targetT);
+        const clamped = Math.min(Math.max(0, dvid.duration - 0.01), targetT);
+        if (Math.abs(dvid.currentTime - clamped) > 0.06) {
+          dvid.currentTime = clamped;
+        }
       }
       void dvid.play().catch(() => {});
     } else {
       dvid.pause();
     }
-  }, [isPlaying, playbackRate, depthClipOffsetSec, masterVideoRef, currentTime]);
+  }, [isPlaying, playbackRate, depthClipOffsetSec, masterVideoRef, depthVideoUrl]);
 
   // Keep paused/scrubbed position locked to master currentTime
   useEffect(() => {
     const dvid = depthVideoRef.current;
-    if (!dvid) return;
+    if (!dvid || isPlaying) return;
     const masterT = masterVideoRef.current?.currentTime ?? currentTime;
     const targetT = Math.max(0, masterT - depthClipOffsetSec);
     const clamped =
       Number.isFinite(dvid.duration) && dvid.duration > 0
         ? Math.min(Math.max(0, dvid.duration - 0.005), targetT)
         : targetT;
-    const drift = Math.abs(dvid.currentTime - clamped);
-    if ((!isPlaying && drift > 0.008) || (isPlaying && drift > 0.08)) {
+    if (Math.abs(dvid.currentTime - clamped) > 0.008) {
       try {
         dvid.currentTime = clamped;
       } catch {
@@ -229,17 +232,31 @@ function VideoGradedDepthCanvas({
     }
   }, [currentTime, isPlaying, depthClipOffsetSec, masterVideoRef]);
 
-  // Continuous RAF loop during active playback
+  // Continuous RAF loop during active playback with gentle drift correction
   useEffect(() => {
     if (!isPlaying) return;
     let rafId = 0;
     const tick = () => {
+      const dvid = depthVideoRef.current;
+      const mvid = masterVideoRef.current;
+      if (dvid && mvid && Number.isFinite(dvid.duration) && dvid.duration > 0) {
+        const target = Math.min(
+          Math.max(0, dvid.duration - 0.01),
+          Math.max(0, mvid.currentTime - depthClipOffsetSec)
+        );
+        if (Math.abs(dvid.currentTime - target) > 0.14) {
+          dvid.currentTime = target;
+        }
+        if (dvid.paused && !mvid.paused) {
+          void dvid.play().catch(() => {});
+        }
+      }
       drawCurrentVideoFrame();
       rafId = window.requestAnimationFrame(tick);
     };
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [isPlaying, drawCurrentVideoFrame]);
+  }, [isPlaying, depthClipOffsetSec, masterVideoRef, drawCurrentVideoFrame]);
 
   // Redraw immediately when adjustments change while paused
   useEffect(() => {
@@ -322,6 +339,7 @@ export function EditorViewport({
   // Video sync hooks
   const isPlaying = useEditorStore((s) => s.isPlaying);
   const isMuted = useEditorStore((s) => s.isMuted);
+  const isLooping = useEditorStore((s) => s.isLooping);
   const currentTime = useEditorStore((s) => s.currentTime);
   const playbackRate = useEditorStore((s) => s.playbackRate);
   const trimStart = useEditorStore((s) => s.trimStart);
@@ -394,12 +412,22 @@ export function EditorViewport({
     return () => document.removeEventListener("fullscreenchange", onFsChange);
   }, []);
 
-  // Keep master HTML5 <video> synced with Zustand playback & mute state
+  // Keep master HTML5 <video> synced with Zustand playback, mute, and viewMode changes
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
     video.playbackRate = playbackRate;
     video.muted = isMuted;
+
+    const storedTime = useEditorStore.getState().currentTime;
+    if (
+      Number.isFinite(video.duration) &&
+      video.duration > 0 &&
+      Math.abs(video.currentTime - storedTime) > 0.08
+    ) {
+      video.currentTime = Math.min(Math.max(0, storedTime), video.duration);
+    }
+
     if (isPlaying) {
       if (trimEnd > 0 && video.currentTime >= trimEnd - 0.02) {
         video.currentTime = trimStart;
@@ -408,7 +436,52 @@ export function EditorViewport({
     } else {
       video.pause();
     }
-  }, [isPlaying, isMuted, playbackRate, trimStart, trimEnd, videoRef, setIsPlaying]);
+  }, [
+    isPlaying,
+    isMuted,
+    playbackRate,
+    trimStart,
+    trimEnd,
+    viewMode,
+    sourceUrl,
+    videoRef,
+    setIsPlaying,
+  ]);
+
+  // Smooth 60 FPS playhead sync while master video is playing
+  useEffect(() => {
+    if (projectMediaType !== "video" || !isPlaying) return;
+    let rafId = 0;
+    const syncClock = () => {
+      const vid = videoRef.current;
+      if (vid && !vid.paused) {
+        if (trimEnd > 0 && vid.currentTime >= trimEnd - 0.015) {
+          vid.currentTime = trimStart;
+          setCurrentTime(trimStart);
+          if (useEditorStore.getState().isLooping) {
+            void vid.play().catch(() => {});
+          } else {
+            vid.pause();
+            setIsPlaying(false);
+            return;
+          }
+        } else {
+          setCurrentTime(vid.currentTime);
+        }
+      }
+      rafId = window.requestAnimationFrame(syncClock);
+    };
+    rafId = window.requestAnimationFrame(syncClock);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [
+    projectMediaType,
+    isPlaying,
+    trimStart,
+    trimEnd,
+    videoRef,
+    setCurrentTime,
+    setIsPlaying,
+  ]);
 
   const toggleFullscreen = useCallback(async () => {
     if (!viewportRootRef.current) return;
@@ -493,19 +566,40 @@ export function EditorViewport({
               vid.duration || sourceAsset.duration_seconds || 0,
               sourceAsset.fps ?? 30
             );
+            const savedT = useEditorStore.getState().currentTime;
+            if (savedT > 0 && vid.duration > 0) {
+              vid.currentTime = Math.min(savedT, vid.duration);
+            }
+            if (useEditorStore.getState().isPlaying) {
+              vid.playbackRate = useEditorStore.getState().playbackRate;
+              void vid.play().catch(() => setIsPlaying(false));
+            }
           }}
           onTimeUpdate={(e) => {
             const vid = e.currentTarget;
-            if (trimEnd > 0 && vid.currentTime >= trimEnd) {
+            if (trimEnd > 0 && vid.currentTime >= trimEnd - 0.015) {
               vid.currentTime = trimStart;
               setCurrentTime(trimStart);
-              setIsPlaying(false);
-              vid.pause();
+              if (useEditorStore.getState().isLooping && useEditorStore.getState().isPlaying) {
+                void vid.play().catch(() => {});
+              } else {
+                setIsPlaying(false);
+                vid.pause();
+              }
               return;
             }
             setCurrentTime(vid.currentTime);
           }}
-          onEnded={() => setIsPlaying(false)}
+          onEnded={(e) => {
+            const vid = e.currentTarget;
+            if (isLooping) {
+              vid.currentTime = trimStart;
+              setCurrentTime(trimStart);
+              void vid.play().catch(() => setIsPlaying(false));
+            } else {
+              setIsPlaying(false);
+            }
+          }}
           className={
             hiddenClockOnly
               ? "sr-only pointer-events-none absolute h-0 w-0 opacity-0"

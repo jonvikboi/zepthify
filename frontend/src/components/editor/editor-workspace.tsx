@@ -3,7 +3,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, ArrowLeft, Loader2, X } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ChangeEvent,
+} from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import { EditorBottomBar } from "@/components/editor/editor-bottom-bar";
 import {
@@ -42,6 +49,24 @@ function isEditableElement(target: EventTarget | null): boolean {
   return target.isContentEditable;
 }
 
+const DESKTOP_MEDIA_QUERY = "(min-width: 1024px)";
+
+function subscribeDesktopMedia(callback: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  const mql = window.matchMedia(DESKTOP_MEDIA_QUERY);
+  mql.addEventListener("change", callback);
+  return () => mql.removeEventListener("change", callback);
+}
+
+function getDesktopSnapshot(): boolean {
+  if (typeof window === "undefined") return true;
+  return window.matchMedia(DESKTOP_MEDIA_QUERY).matches;
+}
+
+function getDesktopServerSnapshot(): boolean {
+  return true;
+}
+
 interface RetryPromptState {
   errorCode: string;
   errorMessage: string;
@@ -50,6 +75,11 @@ interface RetryPromptState {
 
 export function EditorWorkspace({ projectId }: { projectId: string }) {
   const queryClient = useQueryClient();
+  const isDesktop = useSyncExternalStore(
+    subscribeDesktopMedia,
+    getDesktopSnapshot,
+    getDesktopServerSnapshot
+  );
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const mediaInputRef = useRef<HTMLInputElement | null>(null);
   const depthInputRef = useRef<HTMLInputElement | null>(null);
@@ -736,73 +766,74 @@ export function EditorWorkspace({ projectId }: { projectId: string }) {
         }}
       />
 
-      {/* Desktop Resizable 5-Region Studio Layout */}
-      <div className="hidden min-h-0 flex-1 lg:flex">
-        <Group orientation="horizontal" className="h-full w-full">
-          {/* Region 2: Left Media / Presets / History Panel */}
-          <Panel
-            id="editor-left"
-            defaultSize="20%"
-            minSize="15%"
-            maxSize="32%"
-            className="min-w-0"
-          >
-            {leftPanelElement}
-          </Panel>
+      {/* Single Active Layout (avoids duplicate <video> elements sharing videoRef) */}
+      {isDesktop ? (
+        <div className="flex min-h-0 flex-1">
+          <Group orientation="horizontal" className="h-full w-full">
+            {/* Region 2: Left Media / Presets / History Panel */}
+            <Panel
+              id="editor-left"
+              defaultSize="20%"
+              minSize="15%"
+              maxSize="32%"
+              className="min-w-0"
+            >
+              {leftPanelElement}
+            </Panel>
 
-          <Separator className="w-1 bg-z-border transition-colors hover:bg-z-accent/70 focus-visible:bg-z-accent cursor-col-resize" />
+            <Separator className="w-1 bg-z-border transition-colors hover:bg-z-accent/70 focus-visible:bg-z-accent cursor-col-resize" />
 
-          {/* Regions 3 & 5: Center Viewport + Bottom Region */}
-          <Panel id="editor-center" defaultSize="56%" minSize="34%" className="min-w-0">
-            {project.media_type === "video" ? (
-              <Group orientation="vertical" className="h-full w-full">
-                <Panel id="editor-video-viewport" defaultSize="72%" minSize="45%">
-                  {viewportElement}
-                </Panel>
-                <Separator className="h-1 bg-z-border transition-colors hover:bg-z-accent/70 focus-visible:bg-z-accent cursor-row-resize" />
-                <Panel
-                  id="editor-video-timeline"
-                  defaultSize="28%"
-                  minSize="20%"
-                  maxSize="45%"
-                >
+            {/* Regions 3 & 5: Center Viewport + Bottom Region */}
+            <Panel id="editor-center" defaultSize="56%" minSize="34%" className="min-w-0">
+              {project.media_type === "video" ? (
+                <Group orientation="vertical" className="h-full w-full">
+                  <Panel id="editor-video-viewport" defaultSize="72%" minSize="45%">
+                    {viewportElement}
+                  </Panel>
+                  <Separator className="h-1 bg-z-border transition-colors hover:bg-z-accent/70 focus-visible:bg-z-accent cursor-row-resize" />
+                  <Panel
+                    id="editor-video-timeline"
+                    defaultSize="28%"
+                    minSize="20%"
+                    maxSize="45%"
+                  >
+                    {bottomElement}
+                  </Panel>
+                </Group>
+              ) : (
+                <div className="flex h-full flex-col">
+                  <div className="min-h-0 flex-1">{viewportElement}</div>
                   {bottomElement}
-                </Panel>
-              </Group>
-            ) : (
-              <div className="flex h-full flex-col">
-                <div className="min-h-0 flex-1">{viewportElement}</div>
-                {bottomElement}
-              </div>
-            )}
-          </Panel>
+                </div>
+              )}
+            </Panel>
 
-          <Separator className="w-1 bg-z-border transition-colors hover:bg-z-accent/70 focus-visible:bg-z-accent cursor-col-resize" />
+            <Separator className="w-1 bg-z-border transition-colors hover:bg-z-accent/70 focus-visible:bg-z-accent cursor-col-resize" />
 
-          {/* Region 4: Right Collapsible Inspector */}
-          <Panel
-            id="editor-right"
-            defaultSize="24%"
-            minSize="18%"
-            maxSize="36%"
-            className="min-w-0"
-          >
-            {rightPanelElement}
-          </Panel>
-        </Group>
-      </div>
-
-      {/* Tablet / Mobile Layout with Slide-Over Side Drawers */}
-      <div className="flex min-h-0 flex-1 flex-col lg:hidden">
-        <div className="min-h-0 flex-1">{viewportElement}</div>
-        <div
-          className={
-            project.media_type === "video" ? "h-44 shrink-0" : "shrink-0"
-          }
-        >
-          {bottomElement}
+            {/* Region 4: Right Collapsible Inspector */}
+            <Panel
+              id="editor-right"
+              defaultSize="24%"
+              minSize="18%"
+              maxSize="36%"
+              className="min-w-0"
+            >
+              {rightPanelElement}
+            </Panel>
+          </Group>
         </div>
-      </div>
+      ) : (
+        <div className="flex min-h-0 flex-1 flex-col">
+          <div className="min-h-0 flex-1">{viewportElement}</div>
+          <div
+            className={
+              project.media_type === "video" ? "h-44 shrink-0" : "shrink-0"
+            }
+          >
+            {bottomElement}
+          </div>
+        </div>
+      )}
 
       {/* Mobile Left Drawer */}
       {mobileLeftOpen ? (

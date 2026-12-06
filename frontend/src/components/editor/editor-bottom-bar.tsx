@@ -6,6 +6,7 @@ import {
   Pause,
   Play,
   Plus,
+  Repeat,
   SkipBack,
   SkipForward,
   StepBack,
@@ -73,6 +74,7 @@ export function EditorBottomBar({
   const adjustments = useEditorStore((s) => s.adjustments);
   const isPlaying = useEditorStore((s) => s.isPlaying);
   const isMuted = useEditorStore((s) => s.isMuted);
+  const isLooping = useEditorStore((s) => s.isLooping);
   const currentTime = useEditorStore((s) => s.currentTime);
   const duration = useEditorStore((s) => s.duration);
   const fps = useEditorStore((s) => s.fps);
@@ -84,6 +86,7 @@ export function EditorBottomBar({
   const togglePlaying = useEditorStore((s) => s.togglePlaying);
   const setIsPlaying = useEditorStore((s) => s.setIsPlaying);
   const toggleMuted = useEditorStore((s) => s.toggleMuted);
+  const toggleLooping = useEditorStore((s) => s.toggleLooping);
   const setCurrentTime = useEditorStore((s) => s.setCurrentTime);
   const setPlaybackRate = useEditorStore((s) => s.setPlaybackRate);
   const setTrimRange = useEditorStore((s) => s.setTrimRange);
@@ -365,6 +368,28 @@ export function EditorBottomBar({
             ) : (
               <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
             )}
+          </button>
+
+          {/* Loop Playback Toggle */}
+          <button
+            type="button"
+            disabled={!sourceAsset}
+            aria-pressed={isLooping}
+            onClick={toggleLooping}
+            title={
+              isLooping
+                ? "Disable loop playback"
+                : "Loop playback within trim range"
+            }
+            aria-label={isLooping ? "Disable loop playback" : "Enable loop playback"}
+            className={cn(
+              "flex h-7 w-7 items-center justify-center rounded border transition-colors cursor-pointer disabled:opacity-35",
+              isLooping
+                ? "border-z-accent bg-z-accent/15 text-z-accent"
+                : "border-z-border bg-z-bg text-z-text-secondary hover:border-z-border-strong hover:text-z-text-primary"
+            )}
+          >
+            <Repeat className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
 

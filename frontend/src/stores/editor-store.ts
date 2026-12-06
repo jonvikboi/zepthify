@@ -76,6 +76,7 @@ interface EditorStoreState {
   // Video transport & timeline controls
   isPlaying: boolean;
   isMuted: boolean;
+  isLooping: boolean;
   currentTime: number;
   duration: number;
   fps: number;
@@ -132,6 +133,8 @@ interface EditorStoreState {
   togglePlaying: () => void;
   setIsMuted: (muted: boolean) => void;
   toggleMuted: () => void;
+  setIsLooping: (looping: boolean) => void;
+  toggleLooping: () => void;
   setPlaybackRate: (rate: number) => void;
   setTrimRange: (start: number, end: number, markDirty?: boolean) => void;
   setTimelineZoom: (zoom: number) => void;
@@ -194,6 +197,7 @@ export const useEditorStore = create<EditorStoreState>((set) => ({
 
   isPlaying: false,
   isMuted: false,
+  isLooping: false,
   currentTime: 0,
   duration: 0,
   fps: 30,
@@ -442,6 +446,8 @@ export const useEditorStore = create<EditorStoreState>((set) => ({
   togglePlaying: () => set((state) => ({ isPlaying: !state.isPlaying })),
   setIsMuted: (isMuted) => set({ isMuted }),
   toggleMuted: () => set((state) => ({ isMuted: !state.isMuted })),
+  setIsLooping: (isLooping) => set({ isLooping }),
+  toggleLooping: () => set((state) => ({ isLooping: !state.isLooping })),
   setPlaybackRate: (playbackRate) => set({ playbackRate }),
   setTrimRange: (trimStart, trimEnd, markDirty = true) =>
     set((state) => {
