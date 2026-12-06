@@ -9,19 +9,25 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from app.core.config import Settings
+from app.core.config import Settings, get_settings
 from app.db.base import Base
 from app.jobs.manager import JobManager, set_job_manager_for_testing
 from tests.fakes import FakeModelManager
 
 
 @pytest.fixture(autouse=True)
-def isolated_job_manager(tmp_path: Path) -> Iterator[JobManager]:
+def isolated_job_manager(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[JobManager]:
     """Install a JobManager bound to a throwaway SQLite DB + fake model for every test.
 
-    Tests that exercise inference end-to-end replace this with their own JobManager
-    sharing the same session factory as the app's `get_db` override.
+    Also forces local HTTP-compatible cookie settings during pytest regardless of any
+    production `SESSION_COOKIE_SECURE=true` / `SameSite=none` overrides in `.env`.
     """
+    monkeypatch.setenv("SESSION_COOKIE_SECURE", "false")
+    monkeypatch.setenv("SESSION_COOKIE_SAMESITE", "lax")
+    get_settings.cache_clear()
+
     db_path = tmp_path / "isolated_worker.db"
     engine = create_engine(
         f"sqlite:///{db_path.as_posix()}",
@@ -49,4 +55,5 @@ def isolated_job_manager(tmp_path: Path) -> Iterator[JobManager]:
     set_job_manager_for_testing(manager)
     yield manager
     set_job_manager_for_testing(None)
+    get_settings.cache_clear()
     engine.dispose()

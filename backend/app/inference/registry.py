@@ -74,6 +74,8 @@ APPROVED_DA3_MODELS: tuple[DA3ModelSpec, ...] = (
 )
 
 MODEL_SPEC_BY_ID: dict[str, DA3ModelSpec] = {spec.id: spec for spec in APPROVED_DA3_MODELS}
+APPROVED_MODEL_BY_ID = MODEL_SPEC_BY_ID
+ALLOWED_PROCESS_RESOLUTIONS: tuple[int, ...] = (378, 504, 644, 756, 896, 1008)
 
 SMALLER_MODEL_FALLBACK_ORDER: dict[str, str | None] = {
     "depth-anything/DA3MONO-LARGE": "depth-anything/DA3-BASE",

@@ -1,6 +1,8 @@
 "use client";
 
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  Archive,
   Bookmark,
   Clock,
   FileUp,
@@ -10,14 +12,19 @@ import {
   Layers,
   Loader2,
   RefreshCw,
+  Sparkles,
   Trash2,
   Upload,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { resolveApiAssetUrl } from "@/lib/api/client";
-import { useEditorStore } from "@/stores/editor-store";
+import {
+  fetchUserSettings,
+  resolveApiAssetUrl,
+  updateUserSettings,
+} from "@/lib/api/client";
+import { STUDIO_BUILTIN_PRESETS, useEditorStore } from "@/stores/editor-store";
 import { cn } from "@/lib/utils";
 import type {
   DepthResultRead,
@@ -36,6 +43,7 @@ type LeftTab = "media" | "presets" | "history";
 
 interface EditorLeftPanelProps {
   projectMediaType: ProjectMediaType;
+  projectDescription: string | null;
   sourceAsset: MediaAssetRead | null;
   depthResults: DepthResultRead[];
   processingJobs: ProcessingJobRead[];
@@ -44,10 +52,13 @@ interface EditorLeftPanelProps {
   onImportMedia: () => void;
   onReplaceSource: () => void;
   onImportDepthMap: () => void;
+  onOpenArchive: () => void;
+  onUpdateDescription: (description: string) => void;
 }
 
 export function EditorLeftPanel({
   projectMediaType,
+  projectDescription,
   sourceAsset,
   depthResults,
   processingJobs,
@@ -56,8 +67,12 @@ export function EditorLeftPanel({
   onImportMedia,
   onReplaceSource,
   onImportDepthMap,
+  onOpenArchive,
+  onUpdateDescription,
 }: EditorLeftPanelProps) {
+  const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState<LeftTab>("media");
+  const [notesDraft, setNotesDraft] = useState<string | null>(null);
   const activeDepthResultId = useEditorStore((s) => s.activeDepthResultId);
   const setActiveDepthResultId = useEditorStore((s) => s.setActiveDepthResultId);
   const useDevFixtureDepth = useEditorStore((s) => s.useDevFixtureDepth);
@@ -65,6 +80,36 @@ export function EditorLeftPanel({
   const presets = useEditorStore((s) => s.presets);
   const applyPreset = useEditorStore((s) => s.applyPreset);
   const deletePreset = useEditorStore((s) => s.deletePreset);
+
+  const prefsQuery = useQuery({
+    queryKey: ["settings", "preferences"],
+    queryFn: fetchUserSettings,
+    staleTime: 30_000,
+  });
+
+  const deleteGlobalPresetMutation = useMutation({
+    mutationFn: (presetId: string) => {
+      const existing = prefsQuery.data?.saved_presets ?? [];
+      return updateUserSettings({
+        saved_presets: existing.filter((p) => p.id !== presetId),
+      });
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["settings", "preferences"] });
+    },
+  });
+
+  useEffect(() => {
+    if (notesDraft === null) return;
+    if (notesDraft === (projectDescription ?? "")) return;
+    const timer = window.setTimeout(() => {
+      onUpdateDescription(notesDraft);
+    }, 850);
+    return () => window.clearTimeout(timer);
+  }, [notesDraft, projectDescription, onUpdateDescription]);
+
+  const effectiveNotes = notesDraft ?? projectDescription ?? "";
+  const globalPresets = prefsQuery.data?.saved_presets ?? [];
 
   const thumbUrl = sourceAsset
     ? resolveApiAssetUrl(`/api/v1/media/${sourceAsset.id}/thumbnail`)
@@ -286,7 +331,7 @@ export function EditorLeftPanel({
                         type="button"
                         onClick={() => {
                           setUseDevFixtureDepth(false);
-                          setActiveDepthResultId(result.id);
+                          setActiveDepthResultId(result.id, true);
                         }}
                         className={cn(
                           "flex w-full items-center gap-2.5 rounded-md border p-2 text-left transition-colors cursor-pointer",
@@ -305,7 +350,7 @@ export function EditorLeftPanel({
                         ) : null}
                         <div className="min-w-0 flex-1">
                           <p className="truncate font-mono text-[11px] text-z-text-primary">
-                            {result.model_id === "imported/user-depth-map"
+                            {result.model_id.startsWith("imported/")
                               ? "Imported Depth Map"
                               : result.model_id.replace("depth-anything/", "")}
                           </p>
@@ -361,50 +406,150 @@ export function EditorLeftPanel({
                   Explicitly labeled sample depth fixture for testing grading sliders before AI inference is enabled. Not AI-generated output.
                 </p>
               </div>
+              {/* Project Notes & Portable Archive */}
+              <div className="space-y-2.5 border-t border-z-border pt-4">
+                <label
+                  htmlFor="editor-project-notes"
+                  className="block font-mono text-[10px] uppercase tracking-[0.12em] text-z-text-muted"
+                >
+                  Project Notes (Autosaved)
+                </label>
+                <textarea
+                  id="editor-project-notes"
+                  rows={2}
+                  maxLength={1000}
+                  value={effectiveNotes}
+                  onChange={(e) => setNotesDraft(e.target.value)}
+                  placeholder="Shot notes, lens metadata, or compositing cues..."
+                  className="w-full resize-none rounded border border-z-border bg-z-bg px-2.5 py-2 text-xs text-z-text-primary placeholder:text-z-text-muted focus:border-z-accent focus:outline-none"
+                />
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={onOpenArchive}
+                  className="w-full"
+                >
+                  <Archive className="h-3.5 w-3.5" aria-hidden="true" />
+                  Export Project Archive (.zepth.zip)
+                </Button>
+              </div>
             </div>
           </>
         ) : null}
 
         {activeTab === "presets" ? (
-          <div className="space-y-3">
-            <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-z-text-muted">
-              Saved Adjustment Presets ({presets.length})
-            </p>
-            {presets.length === 0 ? (
-              <p className="rounded border border-dashed border-z-border bg-z-bg/60 p-3 text-xs leading-relaxed text-z-text-muted">
-                No saved presets yet. Save your current look from the Right Inspector &rarr; Appearance section.
+          <div className="space-y-4">
+            {/* Global Reusable User Presets */}
+            <div className="space-y-2">
+              <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-z-accent">
+                Reusable User Presets ({globalPresets.length})
               </p>
-            ) : (
-              <div className="space-y-2">
-                {presets.map((preset) => (
-                  <div
-                    key={preset.id}
-                    className="flex items-center justify-between gap-2 rounded-md border border-z-border bg-z-bg p-2.5"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => applyPreset(preset)}
-                      className="min-w-0 flex-1 text-left cursor-pointer"
+              {globalPresets.length === 0 ? (
+                <p className="rounded border border-dashed border-z-border bg-z-bg/60 p-2.5 text-[11px] leading-relaxed text-z-text-muted">
+                  Save any grading look in Right Inspector &rarr; Appearance to reuse it across all projects.
+                </p>
+              ) : (
+                <div className="space-y-1.5">
+                  {globalPresets.map((preset) => (
+                    <div
+                      key={preset.id}
+                      className="flex items-center justify-between gap-2 rounded-md border border-z-border bg-z-bg p-2"
                     >
-                      <p className="truncate text-xs font-medium text-z-text-primary hover:text-z-accent">
+                      <button
+                        type="button"
+                        onClick={() => applyPreset(preset)}
+                        className="min-w-0 flex-1 text-left cursor-pointer"
+                      >
+                        <p className="truncate text-xs font-medium text-z-text-primary hover:text-z-accent">
+                          {preset.name}
+                        </p>
+                        <p className="font-mono text-[10px] uppercase text-z-text-muted">
+                          {preset.colormap} &bull; γ {preset.gamma.toFixed(2)}
+                        </p>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => deleteGlobalPresetMutation.mutate(preset.id)}
+                        aria-label={`Delete global preset ${preset.name}`}
+                        className="flex h-7 w-7 items-center justify-center rounded text-z-text-muted hover:bg-z-error/15 hover:text-z-error cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Project-Local Presets */}
+            {presets.length > 0 ? (
+              <div className="space-y-2 border-t border-z-border pt-3">
+                <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-z-text-muted">
+                  Project Presets ({presets.length})
+                </p>
+                <div className="space-y-1.5">
+                  {presets.map((preset) => (
+                    <div
+                      key={preset.id}
+                      className="flex items-center justify-between gap-2 rounded-md border border-z-border bg-z-bg p-2"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => applyPreset(preset)}
+                        className="min-w-0 flex-1 text-left cursor-pointer"
+                      >
+                        <p className="truncate text-xs font-medium text-z-text-primary hover:text-z-accent">
+                          {preset.name}
+                        </p>
+                        <p className="font-mono text-[10px] uppercase text-z-text-muted">
+                          {preset.colormap} &bull; γ {preset.gamma.toFixed(2)}
+                        </p>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => deletePreset(preset.id)}
+                        aria-label={`Delete preset ${preset.name}`}
+                        className="flex h-7 w-7 items-center justify-center rounded text-z-text-muted hover:bg-z-error/15 hover:text-z-error cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+
+            {/* Built-in Studio Starter Presets */}
+            <div className="space-y-2 border-t border-z-border pt-3">
+              <p className="inline-flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.12em] text-z-text-muted">
+                <Sparkles className="h-3 w-3 text-z-accent" aria-hidden="true" />
+                Studio Reference Presets
+              </p>
+              <div className="space-y-1.5">
+                {STUDIO_BUILTIN_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => applyPreset(preset)}
+                    className="flex w-full items-center justify-between gap-2 rounded-md border border-z-border bg-z-bg p-2 text-left transition-colors hover:border-z-border-strong cursor-pointer"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-medium text-z-text-primary">
                         {preset.name}
                       </p>
                       <p className="font-mono text-[10px] uppercase text-z-text-muted">
-                        {preset.colormap} &bull; γ {preset.gamma.toFixed(2)}
+                        {preset.colormap} &bull; γ {preset.gamma.toFixed(2)} &bull; C{" "}
+                        {preset.contrast.toFixed(2)}
                       </p>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => deletePreset(preset.id)}
-                      aria-label={`Delete preset ${preset.name}`}
-                      className="flex h-7 w-7 items-center justify-center rounded text-z-text-muted hover:bg-z-error/15 hover:text-z-error cursor-pointer"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    </button>
-                  </div>
+                    </div>
+                    <Badge variant="outline" className="shrink-0 text-[9px]">
+                      APPLY
+                    </Badge>
+                  </button>
                 ))}
               </div>
-            )}
+            </div>
           </div>
         ) : null}
 

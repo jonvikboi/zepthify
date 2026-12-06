@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import shutil
 import uuid
@@ -9,19 +10,37 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
+import cv2
+import numpy as np
+from PIL import Image, ImageOps
 from sqlalchemy import asc, desc, func, select
 from sqlalchemy.orm import Session as OrmSession
 from sqlalchemy.orm import selectinload
 
 from app.api.errors import AppError
 from app.core.config import Settings
-from app.db.models import DepthResult, EditorSettings, ExportRecord, MediaAsset, Project
+from app.db.models import (
+    DepthResult,
+    EditorSettings,
+    ExportRecord,
+    MediaAsset,
+    Project,
+    UserPreferences,
+)
 from app.processing.image.media_io import (
     EXT_BY_MIME,
     IMAGE_MIME_TYPES,
     VIDEO_MIME_TYPES,
     probe_image_and_create_thumbnail,
     sniff_mime_type,
+)
+from app.processing.image.pipeline import (
+    MAX_DECODED_PIXELS,
+    MAX_IMAGE_DIMENSION,
+    normalize_proximity_percentile,
+    save_depth_prediction_artifacts,
+    write_png_uint8_gray,
+    write_png_uint16,
 )
 from app.processing.video.ffprobe_io import (
     VideoProbeError,
@@ -133,13 +152,31 @@ def create_project(
     db.add(project)
     db.flush()
 
-    default_model = (
-        "depth-anything/DA3-BASE" if media_type == "image" else "depth-anything/DA3-SMALL"
-    )
+    prefs = db.scalar(select(UserPreferences).where(UserPreferences.user_id == owner_id))
+    if prefs is not None:
+        default_model = (
+            prefs.default_image_model_id
+            if media_type == "image"
+            else prefs.default_video_model_id
+        )
+        default_res = prefs.default_process_res
+        default_device = prefs.preferred_device
+        default_cmap = prefs.default_colormap
+    else:
+        default_model = (
+            "depth-anything/DA3-BASE" if media_type == "image" else "depth-anything/DA3-SMALL"
+        )
+        default_res = 504
+        default_device = "cuda"
+        default_cmap = "grayscale"
+
     settings_row = EditorSettings(
         project_id=project.id,
         owner_id=owner_id,
         selected_model_id=default_model,
+        process_res=default_res,
+        preferred_device=default_device,
+        colormap=default_cmap,
         created_at=now,
         updated_at=now,
     )
@@ -233,6 +270,7 @@ def update_editor_settings(
         "stabilization_mode",
         "trim_start",
         "trim_end",
+        "active_depth_result_id",
     }
 
     for field, value in updates.items():
@@ -421,6 +459,11 @@ def save_uploaded_media(
     return asset
 
 
+DepthConvention = Literal["near_white", "far_white", "raw_distance_z"]
+ALLOWED_IMPORT_DEPTH_CONVENTIONS: set[str] = {"near_white", "far_white", "raw_distance_z"}
+ALLOWED_IMPORT_NUMERIC_KINDS: set[str] = {"u", "i", "f"}
+
+
 def import_depth_map_result(
     db: OrmSession,
     *,
@@ -431,8 +474,19 @@ def import_depth_map_result(
     file_bytes: bytes,
     settings: Settings,
     storage: StorageManager,
+    depth_convention: str = "near_white",
 ) -> DepthResult:
-    """Import an existing user depth map image into the project's DepthResult table."""
+    """Validate and import an existing depth map (PNG/TIFF/JPEG/WebP or NumPy .npy) into DepthResult."""
+    if depth_convention not in ALLOWED_IMPORT_DEPTH_CONVENTIONS:
+        raise AppError(
+            status_code=422,
+            code="VALIDATION_ERROR",
+            message=(
+                f"Unsupported depth_convention '{depth_convention}'. "
+                "Use 'near_white', 'far_white', or 'raw_distance_z'."
+            ),
+        )
+
     project = get_project_for_owner(
         db, project_id=project_id, owner_id=owner_id, with_details=True
     )
@@ -442,13 +496,11 @@ def import_depth_map_result(
             code="VALIDATION_ERROR",
             message="Import a source media asset before importing a depth map.",
         )
-
-    detected_mime = sniff_mime_type(file_bytes[:64], declared_mime, filename)
-    if detected_mime not in IMAGE_MIME_TYPES:
+    if not file_bytes:
         raise AppError(
-            status_code=415,
-            code="UNSUPPORTED_MEDIA_TYPE",
-            message="Depth map imports must be PNG, JPEG, WebP, or TIFF images.",
+            status_code=422,
+            code="VALIDATION_ERROR",
+            message="Imported depth map file is empty.",
         )
 
     if len(file_bytes) > settings.max_image_upload_mb * 1024 * 1024:
@@ -458,15 +510,199 @@ def import_depth_map_result(
             message=f"Depth map exceeds {settings.max_image_upload_mb} MB limit.",
         )
 
-    storage.ensure_directories()
-    depth_id = str(uuid.uuid4())
-    ext = EXT_BY_MIME.get(detected_mime, ".png")
-    cache_key = f"{project.id}/{depth_id}{ext}"
-    dest_path = storage.safe_resolve(storage.depth_cache_dir, cache_key)
-    dest_path.parent.mkdir(parents=True, exist_ok=True)
-    dest_path.write_bytes(file_bytes)
+    is_npy = file_bytes.startswith(b"\x93NUMPY") or filename.lower().endswith(".npy")
+    arr_2d: np.ndarray
+
+    if is_npy:
+        if not file_bytes.startswith(b"\x93NUMPY"):
+            raise AppError(
+                status_code=415,
+                code="UNSUPPORTED_MEDIA_TYPE",
+                message="Invalid NumPy .npy magic header.",
+            )
+        try:
+            loaded = np.load(io.BytesIO(file_bytes), allow_pickle=False)
+        except ValueError as exc:
+            raise AppError(
+                status_code=422,
+                code="VALIDATION_ERROR",
+                message=f"Rejected unsafe or corrupted NumPy depth array: {exc}",
+            ) from exc
+        except Exception as exc:
+            raise AppError(
+                status_code=422,
+                code="VALIDATION_ERROR",
+                message=f"Failed to decode NumPy depth array: {exc}",
+            ) from exc
+
+        if not isinstance(loaded, np.ndarray) or loaded.dtype.kind not in ALLOWED_IMPORT_NUMERIC_KINDS:
+            raise AppError(
+                status_code=422,
+                code="VALIDATION_ERROR",
+                message=(
+                    f"Unsupported NumPy data type '{getattr(loaded, 'dtype', 'unknown')}'. "
+                    "Expected float16/float32/float64 or uint8/uint16 integer depth array."
+                ),
+            )
+        if loaded.ndim == 3 and 1 in (loaded.shape[0], loaded.shape[2]):
+            loaded = np.squeeze(loaded)
+        if loaded.ndim != 2:
+            raise AppError(
+                status_code=422,
+                code="VALIDATION_ERROR",
+                message=f"Expected a 2D (H, W) depth array, got shape {loaded.shape}.",
+            )
+        arr_2d = loaded
+    else:
+        detected_mime = sniff_mime_type(file_bytes[:64], declared_mime, filename)
+        if detected_mime not in IMAGE_MIME_TYPES:
+            raise AppError(
+                status_code=415,
+                code="UNSUPPORTED_MEDIA_TYPE",
+                message="Depth map imports must be PNG, TIFF, JPEG, WebP, or NumPy (.npy).",
+            )
+        buf = np.frombuffer(file_bytes, dtype=np.uint8)
+        decoded_cv = cv2.imdecode(buf, cv2.IMREAD_UNCHANGED)
+        if decoded_cv is not None:
+            if decoded_cv.dtype.kind not in ALLOWED_IMPORT_NUMERIC_KINDS:
+                raise AppError(
+                    status_code=422,
+                    code="VALIDATION_ERROR",
+                    message=f"Unsupported depth image pixel dtype '{decoded_cv.dtype}'.",
+                )
+            if decoded_cv.ndim == 3:
+                if decoded_cv.shape[2] == 4:
+                    decoded_cv = cv2.cvtColor(decoded_cv, cv2.COLOR_BGRA2GRAY)
+                elif decoded_cv.shape[2] == 3:
+                    decoded_cv = cv2.cvtColor(decoded_cv, cv2.COLOR_BGR2GRAY)
+                else:
+                    decoded_cv = decoded_cv[:, :, 0]
+            arr_2d = decoded_cv
+        else:
+            try:
+                with Image.open(io.BytesIO(file_bytes)) as pil_img:
+                    oriented = ImageOps.exif_transpose(pil_img)
+                    arr_2d = np.asarray(oriented.convert("L"), dtype=np.float32)
+            except Exception as exc:
+                raise AppError(
+                    status_code=422,
+                    code="VALIDATION_ERROR",
+                    message=f"Unable to decode imported depth image: {exc}",
+                ) from exc
+
+    imp_h, imp_w = int(arr_2d.shape[0]), int(arr_2d.shape[1])
+    if imp_w < 2 or imp_h < 2:
+        raise AppError(
+            status_code=422,
+            code="VALIDATION_ERROR",
+            message=f"Imported depth dimensions ({imp_w}x{imp_h}) are too small (minimum 2x2).",
+        )
+    if imp_w > MAX_IMAGE_DIMENSION or imp_h > MAX_IMAGE_DIMENSION or (imp_w * imp_h) > MAX_DECODED_PIXELS:
+        raise AppError(
+            status_code=422,
+            code="VALIDATION_ERROR",
+            message=f"Imported depth dimensions ({imp_w}x{imp_h}) exceed safety limits.",
+        )
 
     primary_asset = project.media_assets[-1]
+    target_w = primary_asset.width or imp_w
+    target_h = primary_asset.height or imp_h
+    if primary_asset.width and primary_asset.height:
+        src_aspect = float(primary_asset.width) / float(max(1, primary_asset.height))
+        imp_aspect = float(imp_w) / float(max(1, imp_h))
+        rel_diff = abs(imp_aspect - src_aspect) / max(1e-6, src_aspect)
+        if rel_diff > 0.25:
+            raise AppError(
+                status_code=422,
+                code="VALIDATION_ERROR",
+                message=(
+                    f"Imported depth map aspect ratio ({imp_w}x{imp_h}) does not match "
+                    f"source media ({primary_asset.width}x{primary_asset.height})."
+                ),
+            )
+
+    arr_f64 = np.asarray(arr_2d, dtype=np.float64)
+    if not np.all(np.isfinite(arr_f64)):
+        raise AppError(
+            status_code=422,
+            code="VALIDATION_ERROR",
+            message="Imported depth map contains NaN or infinite numeric values.",
+        )
+
+    d_min = float(np.min(arr_f64))
+    d_max = float(np.max(arr_f64))
+    span = d_max - d_min
+
+    if depth_convention == "raw_distance_z" and d_min <= 0.0:
+        raise AppError(
+            status_code=422,
+            code="VALIDATION_ERROR",
+            message="Raw relative depth Z convention requires strictly positive values (> 0).",
+        )
+
+    storage.ensure_directories()
+    depth_id = str(uuid.uuid4())
+
+    if depth_convention == "raw_distance_z":
+        artifacts = save_depth_prediction_artifacts(
+            depth_cache_dir=storage.depth_cache_dir,
+            project_id=project.id,
+            depth_id=depth_id,
+            raw_depth_f32=arr_f64.astype(np.float32),
+            confidence_f32=None,
+            sky_mask=None,
+            orig_width=target_w,
+            orig_height=target_h,
+        )
+        raw_cache_key = artifacts.raw_cache_key
+        preview_16bit_key = artifacts.preview_16bit_key
+        preview_8bit_key = artifacts.preview_8bit_key
+        norm_mode = "imported_raw_z"
+    else:
+        if span < 1e-7:
+            # Fronto-parallel uniform depth plane: preserve normalized uint8/uint16 level or 0.5
+            if arr_2d.dtype == np.uint8:
+                flat_level = float(np.clip(d_min / 255.0, 0.0, 1.0))
+            elif arr_2d.dtype == np.uint16:
+                flat_level = float(np.clip(d_min / 65535.0, 0.0, 1.0))
+            elif 0.0 <= d_min <= 1.0:
+                flat_level = float(d_min)
+            else:
+                flat_level = 0.5
+            if depth_convention == "far_white":
+                flat_level = 1.0 - flat_level
+            prox_native = np.full((imp_h, imp_w), flat_level, dtype=np.float32)
+        elif depth_convention == "far_white":
+            prox_native = ((d_max - arr_f64) / span).astype(np.float32)
+        else:
+            prox_native = ((arr_f64 - d_min) / span).astype(np.float32)
+
+        proj_cache_dir = (storage.depth_cache_dir / project.id).resolve()
+        proj_cache_dir.mkdir(parents=True, exist_ok=True)
+
+        raw_cache_key = f"{project.id}/{depth_id}_prox.npy"
+        np.save(storage.depth_cache_dir / raw_cache_key, np.clip(prox_native, 0.0, 1.0))
+
+        if imp_w != target_w or imp_h != target_h:
+            base_prox = cv2.resize(
+                prox_native, (int(target_w), int(target_h)), interpolation=cv2.INTER_CUBIC
+            )
+            base_prox = np.clip(base_prox, 0.0, 1.0).astype(np.float32, copy=False)
+        else:
+            base_prox = np.clip(prox_native, 0.0, 1.0).astype(np.float32, copy=False)
+
+        preview_16bit_key = f"{project.id}/{depth_id}_norm16.png"
+        u16_arr = np.round(base_prox * 65535.0).astype(np.uint16)
+        write_png_uint16(storage.depth_cache_dir / preview_16bit_key, u16_arr)
+
+        pct_01 = normalize_proximity_percentile(base_prox, percentile_low=1.0, percentile_high=99.0)
+        preview_8bit_key = f"{project.id}/{depth_id}_gray8.png"
+        write_png_uint8_gray(
+            storage.depth_cache_dir / preview_8bit_key,
+            np.round(pct_01 * 255.0).astype(np.uint8),
+        )
+        norm_mode = f"imported_{depth_convention}"
+
     now = _utc_now()
     record = DepthResult(
         id=depth_id,
@@ -474,15 +710,25 @@ def import_depth_map_result(
         media_asset_id=primary_asset.id,
         owner_id=owner_id,
         model_id="imported/user-depth-map",
-        process_res=primary_asset.width or 504,
-        normalization_mode="imported",
-        raw_cache_key=cache_key,
-        preview_16bit_key=cache_key,
+        process_res=max(imp_w, imp_h),
+        normalization_mode=norm_mode,
+        raw_cache_key=raw_cache_key,
+        preview_16bit_key=preview_16bit_key,
+        preview_8bit_key=preview_8bit_key,
+        device_type="imported",
+        width=target_w,
+        height=target_h,
+        min_depth=round(d_min, 6),
+        max_depth=round(d_max, 6),
         created_at=now,
         updated_at=now,
     )
     db.add(record)
+    project.status = "completed"
     project.updated_at = now
+    if project.editor_settings is not None:
+        project.editor_settings.active_depth_result_id = depth_id
+        project.editor_settings.updated_at = now
     db.commit()
     db.refresh(record)
     return record
@@ -632,6 +878,8 @@ def delete_project(
             _rmtree_safely(storage, storage.depth_cache_dir, depth.frames_dir_key)
         for export_rec in project.export_records:
             _unlink_safely(storage, storage.exports_dir, export_rec.storage_key)
+            _unlink_safely(storage, storage.exports_dir, export_rec.metadata_key)
+            _unlink_safely(storage, storage.thumbnails_dir, export_rec.thumbnail_key)
 
     db.delete(project)
     db.commit()
@@ -677,6 +925,7 @@ def list_user_exports(db: OrmSession, *, owner_id: str) -> list[ExportRecord]:
     """Return export records belonging to owner_id ordered newest first."""
     stmt = (
         select(ExportRecord)
+        .options(selectinload(ExportRecord.project))
         .where(ExportRecord.owner_id == owner_id)
         .order_by(desc(ExportRecord.created_at))
     )

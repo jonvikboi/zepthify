@@ -51,6 +51,54 @@ class User(Base):
     projects: Mapped[list[Project]] = relationship(
         back_populates="owner", cascade="all, delete-orphan"
     )
+    preferences: Mapped[UserPreferences | None] = relationship(
+        back_populates="user", cascade="all, delete-orphan", uselist=False
+    )
+
+
+class UserPreferences(Base):
+    """Per-user default inference, grading, export, and preset preferences."""
+
+    __tablename__ = "user_preferences"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
+    user_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        unique=True,
+        index=True,
+        nullable=False,
+    )
+    default_image_model_id: Mapped[str] = mapped_column(
+        String(128), default="depth-anything/DA3-BASE", nullable=False
+    )
+    default_video_model_id: Mapped[str] = mapped_column(
+        String(128), default="depth-anything/DA3-SMALL", nullable=False
+    )
+    default_process_res: Mapped[int] = mapped_column(Integer, default=504, nullable=False)
+    preferred_device: Mapped[str] = mapped_column(String(16), default="cuda", nullable=False)
+    default_colormap: Mapped[str] = mapped_column(String(32), default="grayscale", nullable=False)
+    default_image_export_format: Mapped[str] = mapped_column(
+        String(32), default="png_16bit", nullable=False
+    )
+    default_video_export_format: Mapped[str] = mapped_column(
+        String(32), default="mp4_h264", nullable=False
+    )
+    default_jpeg_quality: Mapped[int] = mapped_column(Integer, default=92, nullable=False)
+    default_video_quality: Mapped[str] = mapped_column(
+        String(24), default="balanced", nullable=False
+    )
+    default_include_metadata: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    default_preserve_audio: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    saved_presets_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utc_now, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utc_now, onupdate=_utc_now, nullable=False
+    )
+
+    user: Mapped[User] = relationship(back_populates="preferences")
 
 
 class Session(Base):
@@ -257,6 +305,7 @@ class EditorSettings(Base):
     )
     trim_start: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     trim_end: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    active_depth_result_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utc_now, nullable=False
     )
@@ -294,6 +343,7 @@ class ProcessingJob(Base):
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     params_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     result_depth_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    result_export_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     suggestion_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -327,9 +377,19 @@ class ExportRecord(Base):
     )
     export_format: Mapped[str] = mapped_column(String(32), nullable=False)
     layout: Mapped[str] = mapped_column(String(32), default="depth_only", nullable=False)
+    mime_type: Mapped[str] = mapped_column(
+        String(128), default="application/octet-stream", nullable=False
+    )
     storage_key: Mapped[str] = mapped_column(String(512), nullable=False)
     filename: Mapped[str] = mapped_column(String(255), nullable=False)
     file_size_bytes: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    width: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    height: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    duration_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
+    frame_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    thumbnail_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    metadata_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    metadata_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utc_now, nullable=False
     )

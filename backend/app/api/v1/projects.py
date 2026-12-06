@@ -6,7 +6,7 @@ import json
 from datetime import datetime
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, File, Query, Response, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Query, Response, UploadFile, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session as OrmSession
@@ -16,6 +16,7 @@ from app.auth.dependencies import get_current_user
 from app.core.config import Settings, get_settings
 from app.db.models import EditorSettings, User
 from app.db.session import get_db
+from app.projects.archive import build_project_archive_file, import_project_archive
 from app.projects.service import (
     MediaTypeFilter,
     SortBy,
@@ -78,6 +79,7 @@ class EditorSettingsRead(BaseModel):
     stabilization_mode: str = "stabilized"
     trim_start: float = 0.0
     trim_end: float = 0.0
+    active_depth_result_id: str | None = None
     presets: list[SavedPresetSchema] = Field(default_factory=list)
     updated_at: datetime
 
@@ -111,6 +113,7 @@ class EditorSettingsRead(BaseModel):
             stabilization_mode=getattr(row, "stabilization_mode", "stabilized"),
             trim_start=getattr(row, "trim_start", 0.0),
             trim_end=getattr(row, "trim_end", 0.0),
+            active_depth_result_id=getattr(row, "active_depth_result_id", None),
             presets=[SavedPresetSchema.model_validate(item) for item in presets_raw],
             updated_at=row.updated_at,
         )
@@ -135,6 +138,7 @@ class EditorSettingsUpdateRequest(BaseModel):
     stabilization_mode: Literal["stabilized", "raw"] | None = None
     trim_start: float | None = Field(default=None, ge=0.0, le=60.0)
     trim_end: float | None = Field(default=None, ge=0.0, le=60.0)
+    active_depth_result_id: str | None = Field(default=None, max_length=36)
     presets: list[SavedPresetSchema] | None = None
 
 
@@ -251,6 +255,7 @@ class ProcessingJobRead(BaseModel):
     total_frames: int = 1
     cache_hit: bool = False
     result_depth_id: str | None = None
+    result_export_id: str | None = None
     error_code: str | None = None
     error_message: str | None = None
     suggested_retry: dict[str, Any] | None = None
@@ -294,6 +299,7 @@ class ProcessingJobRead(BaseModel):
             total_frames=max(1, int(getattr(row, "total_frames", 1) or 1)),
             cache_hit=cache_hit,
             result_depth_id=getattr(row, "result_depth_id", None),
+            result_export_id=getattr(row, "result_export_id", None),
             error_code=row.error_code,
             error_message=row.error_message,
             suggested_retry=suggested,
@@ -349,11 +355,44 @@ class ExportRecordRead(BaseModel):
 
     id: str
     project_id: str
+    project_name: str | None = None
+    depth_result_id: str | None = None
     export_format: str
     layout: str
+    mime_type: str = "application/octet-stream"
     filename: str
     file_size_bytes: int
+    width: int | None = None
+    height: int | None = None
+    duration_seconds: float | None = None
+    frame_count: int | None = None
+    has_thumbnail: bool = False
+    has_metadata: bool = False
     created_at: datetime
+
+    @classmethod
+    def from_orm_row(cls, row: Any) -> ExportRecordRead:
+        proj = getattr(row, "project", None)
+        return cls(
+            id=row.id,
+            project_id=row.project_id,
+            project_name=getattr(proj, "name", None) if proj is not None else None,
+            depth_result_id=getattr(row, "depth_result_id", None),
+            export_format=row.export_format,
+            layout=row.layout,
+            mime_type=getattr(row, "mime_type", None) or "application/octet-stream",
+            filename=row.filename,
+            file_size_bytes=row.file_size_bytes,
+            width=getattr(row, "width", None),
+            height=getattr(row, "height", None),
+            duration_seconds=getattr(row, "duration_seconds", None),
+            frame_count=getattr(row, "frame_count", None),
+            has_thumbnail=bool(getattr(row, "thumbnail_key", None)),
+            has_metadata=bool(
+                getattr(row, "metadata_key", None) or getattr(row, "metadata_json", None)
+            ),
+            created_at=row.created_at,
+        )
 
 
 class ExportListResponse(BaseModel):
@@ -409,6 +448,58 @@ def post_project(
         description=payload.description,
     )
     return ProjectRead.model_validate(project)
+
+
+@projects_router.post(
+    "/import-archive",
+    response_model=ProjectRead,
+    status_code=status.HTTP_201_CREATED,
+    summary="Validate and import a versioned Zepthify project archive (.zepth.zip) under fresh ownership",
+)
+async def post_import_project_archive(
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+    db: OrmSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> ProjectRead:
+    archive_bytes = await file.read()
+    project = import_project_archive(
+        db,
+        owner_id=current_user.id,
+        archive_bytes=archive_bytes,
+        settings=settings,
+        storage=StorageManager(settings),
+    )
+    return ProjectRead.model_validate(project)
+
+
+@projects_router.get(
+    "/{project_id}/archive",
+    summary="Download a portable versioned Zepthify project archive (.zepth.zip)",
+)
+def download_project_archive(
+    project_id: str,
+    background_tasks: BackgroundTasks,
+    include_depth_cache: bool = Query(default=True),
+    include_previews: bool = Query(default=True),
+    current_user: User = Depends(get_current_user),
+    db: OrmSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> FileResponse:
+    archive_path, download_filename = build_project_archive_file(
+        db,
+        project_id=project_id,
+        owner_id=current_user.id,
+        storage=StorageManager(settings),
+        include_depth_cache=include_depth_cache,
+        include_previews=include_previews,
+    )
+    background_tasks.add_task(lambda p=archive_path: p.unlink(missing_ok=True))
+    return FileResponse(
+        path=archive_path,
+        media_type="application/zip",
+        filename=download_filename,
+    )
 
 
 @projects_router.get(
@@ -571,11 +662,12 @@ async def upload_project_media(
     "/{project_id}/depth-results/import",
     response_model=DepthResultRead,
     status_code=status.HTTP_201_CREATED,
-    summary="Import an existing external depth map image into the project",
+    summary="Import and validate an external depth map image or NumPy float32 array",
 )
 async def post_import_depth_map(
     project_id: str,
     file: UploadFile = File(...),
+    depth_convention: str = Query(default="near_white"),
     current_user: User = Depends(get_current_user),
     db: OrmSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
@@ -590,6 +682,7 @@ async def post_import_depth_map(
         file_bytes=data,
         settings=settings,
         storage=StorageManager(settings),
+        depth_convention=depth_convention,
     )
     return DepthResultRead.from_orm_row(result)
 
@@ -834,5 +927,5 @@ def get_exports(
     db: OrmSession = Depends(get_db),
 ) -> ExportListResponse:
     records = list_user_exports(db, owner_id=current_user.id)
-    items = [ExportRecordRead.model_validate(record) for record in records]
+    items = [ExportRecordRead.from_orm_row(record) for record in records]
     return ExportListResponse(items=items, total=len(items))

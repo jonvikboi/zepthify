@@ -1,9 +1,13 @@
 import type {
   AuthSessionResponse,
+  ClearUserCacheInput,
+  ClearUserCacheResponse,
   CreateProjectExportInput,
+  DepthConvention,
   DepthResultRead,
   EditorSettingsRead,
   EditorSettingsUpdateInput,
+  ExportEstimateResponse,
   ExportListResponse,
   ExportRecordRead,
   GpuMemoryTelemetryRead,
@@ -17,8 +21,14 @@ import type {
   ProjectQueryParams,
   ProjectRead,
   ProjectUpdateInput,
+  RevokeSessionsResponse,
   StartDepthJobInput,
+  StorageUsageResponse,
   SuggestedRetry,
+  UpdateAccountInput,
+  UserPreferencesRead,
+  UserPreferencesUpdateInput,
+  UserRead,
 } from "@/types/api";
 
 const CONFIGURED_API_V1_URL =
@@ -238,6 +248,19 @@ export async function logoutAccount(): Promise<void> {
   setCsrfToken(null);
 }
 
+export async function updateAccount(input: UpdateAccountInput): Promise<UserRead> {
+  return apiRequest<UserRead>("/auth/account", {
+    method: "PATCH",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function revokeOtherSessions(): Promise<RevokeSessionsResponse> {
+  return apiRequest<RevokeSessionsResponse>("/auth/sessions/revoke-others", {
+    method: "POST",
+  });
+}
+
 export async function fetchProjects(
   params: ProjectQueryParams = {}
 ): Promise<ProjectListResponse> {
@@ -305,6 +328,66 @@ export async function saveEditorSettings(
   );
 }
 
+/**
+ * Best-effort keepalive flush invoked on route unmount, project switch, or tab unload.
+ */
+export function flushEditorSettingsKeepalive(
+  projectId: string,
+  input: EditorSettingsUpdateInput
+): void {
+  if (typeof window === "undefined") return;
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Accept: "application/json",
+  };
+  const csrf = getActiveCsrfToken();
+  if (csrf) {
+    headers["X-CSRF-Token"] = csrf;
+  }
+  const body = JSON.stringify(input);
+  // keepalive payloads are limited to ~64 KB by browsers
+  if (body.length > 60_000) return;
+  void fetch(
+    `${resolveApiV1Url()}/projects/${encodeURIComponent(projectId)}/settings`,
+    {
+      method: "PUT",
+      headers,
+      body,
+      credentials: "include",
+      keepalive: true,
+    }
+  ).catch(() => {
+    // Ignore unload network interruptions
+  });
+}
+
+export function flushProjectMetadataKeepalive(
+  projectId: string,
+  input: ProjectUpdateInput
+): void {
+  if (typeof window === "undefined") return;
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Accept: "application/json",
+  };
+  const csrf = getActiveCsrfToken();
+  if (csrf) {
+    headers["X-CSRF-Token"] = csrf;
+  }
+  void fetch(
+    `${resolveApiV1Url()}/projects/${encodeURIComponent(projectId)}`,
+    {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify(input),
+      credentials: "include",
+      keepalive: true,
+    }
+  ).catch(() => {
+    // Ignore unload network interruptions
+  });
+}
+
 export async function uploadProjectMedia(
   projectId: string,
   file: File,
@@ -324,17 +407,44 @@ export async function uploadProjectMedia(
 
 export async function importProjectDepthMap(
   projectId: string,
-  file: File
+  file: File,
+  depthConvention: DepthConvention = "near_white"
 ): Promise<DepthResultRead> {
   const form = new FormData();
   form.append("file", file);
+  const query = `?depth_convention=${encodeURIComponent(depthConvention)}`;
   return apiRequest<DepthResultRead>(
-    `/projects/${encodeURIComponent(projectId)}/depth-results/import`,
+    `/projects/${encodeURIComponent(projectId)}/depth-results/import${query}`,
     {
       method: "POST",
       body: form,
     }
   );
+}
+
+export function getProjectArchiveDownloadUrl(
+  projectId: string,
+  options: { includeDepthCache?: boolean; includePreviews?: boolean } = {}
+): string {
+  const params = new URLSearchParams();
+  params.set(
+    "include_depth_cache",
+    options.includeDepthCache === false ? "false" : "true"
+  );
+  params.set(
+    "include_previews",
+    options.includePreviews === false ? "false" : "true"
+  );
+  return `${resolveApiV1Url()}/projects/${encodeURIComponent(projectId)}/archive?${params.toString()}`;
+}
+
+export async function importProjectArchive(file: File): Promise<ProjectRead> {
+  const form = new FormData();
+  form.append("file", file);
+  return apiRequest<ProjectRead>("/projects/import-archive", {
+    method: "POST",
+    body: form,
+  });
 }
 
 export async function startProjectDepthJob(
@@ -343,6 +453,32 @@ export async function startProjectDepthJob(
 ): Promise<ProcessingJobRead> {
   return apiRequest<ProcessingJobRead>(
     `/projects/${encodeURIComponent(projectId)}/depth-jobs`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    }
+  );
+}
+
+export async function startProjectExportJob(
+  projectId: string,
+  input: CreateProjectExportInput
+): Promise<ProcessingJobRead> {
+  return apiRequest<ProcessingJobRead>(
+    `/projects/${encodeURIComponent(projectId)}/export-jobs`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    }
+  );
+}
+
+export async function estimateProjectExport(
+  projectId: string,
+  input: CreateProjectExportInput
+): Promise<ExportEstimateResponse> {
+  return apiRequest<ExportEstimateResponse>(
+    `/projects/${encodeURIComponent(projectId)}/exports/estimate`,
     {
       method: "POST",
       body: JSON.stringify(input),
@@ -414,8 +550,26 @@ export async function createProjectExport(
 
 export const createProjectImageExport = createProjectExport;
 
+export async function fetchExportRecord(exportId: string): Promise<ExportRecordRead> {
+  return apiRequest<ExportRecordRead>(`/exports/${encodeURIComponent(exportId)}`);
+}
+
+export async function deleteExportRecord(exportId: string): Promise<void> {
+  await apiRequest<void>(`/exports/${encodeURIComponent(exportId)}`, {
+    method: "DELETE",
+  });
+}
+
 export function getExportDownloadUrl(exportId: string): string {
   return `${resolveApiV1Url()}/exports/${encodeURIComponent(exportId)}/download`;
+}
+
+export function getExportThumbnailUrl(exportId: string): string {
+  return `${resolveApiV1Url()}/exports/${encodeURIComponent(exportId)}/thumbnail`;
+}
+
+export function getExportMetadataDownloadUrl(exportId: string): string {
+  return `${resolveApiV1Url()}/exports/${encodeURIComponent(exportId)}/metadata`;
 }
 
 export async function duplicateProject(projectId: string): Promise<ProjectRead> {
@@ -433,4 +587,30 @@ export async function deleteProject(projectId: string): Promise<void> {
 
 export async function fetchExports(): Promise<ExportListResponse> {
   return apiRequest<ExportListResponse>("/exports");
+}
+
+export async function fetchUserSettings(): Promise<UserPreferencesRead> {
+  return apiRequest<UserPreferencesRead>("/settings");
+}
+
+export async function updateUserSettings(
+  input: UserPreferencesUpdateInput
+): Promise<UserPreferencesRead> {
+  return apiRequest<UserPreferencesRead>("/settings", {
+    method: "PUT",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function fetchStorageUsage(): Promise<StorageUsageResponse> {
+  return apiRequest<StorageUsageResponse>("/settings/storage");
+}
+
+export async function clearUserCache(
+  input: ClearUserCacheInput
+): Promise<ClearUserCacheResponse> {
+  return apiRequest<ClearUserCacheResponse>("/settings/cache/clear", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
 }

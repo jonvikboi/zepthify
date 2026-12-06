@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { X } from "lucide-react";
 import { useEffect, useId, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 
 interface DialogProps {
   open: boolean;
@@ -11,6 +12,7 @@ interface DialogProps {
   eyebrow?: string;
   title: string;
   description?: string;
+  size?: "md" | "lg" | "xl";
   children: ReactNode;
 }
 
@@ -20,6 +22,7 @@ export function Dialog({
   eyebrow,
   title,
   description,
+  size = "md",
   children,
 }: DialogProps) {
   const titleId = useId();
@@ -58,9 +61,16 @@ export function Dialog({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 8, scale: 0.98 }}
             transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-            className="relative z-10 w-full max-w-lg rounded-lg border border-z-border bg-z-surface p-6 shadow-2xl"
+            className={cn(
+              "relative z-10 flex max-h-[90dvh] w-full flex-col rounded-lg border border-z-border bg-z-surface p-6 shadow-2xl",
+              size === "xl"
+                ? "max-w-3xl"
+                : size === "lg"
+                  ? "max-w-2xl"
+                  : "max-w-lg"
+            )}
           >
-            <div className="flex items-start justify-between gap-4 border-b border-z-border pb-4">
+            <div className="flex shrink-0 items-start justify-between gap-4 border-b border-z-border pb-4">
               <div className="space-y-1">
                 {eyebrow ? (
                   <p className="font-mono text-[11px] uppercase tracking-[0.12em] text-z-accent">
@@ -88,7 +98,7 @@ export function Dialog({
                 <X className="h-4 w-4" />
               </Button>
             </div>
-            <div className="pt-5">{children}</div>
+            <div className="min-h-0 flex-1 overflow-y-auto pt-5">{children}</div>
           </motion.div>
         </div>
       ) : null}

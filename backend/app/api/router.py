@@ -18,10 +18,12 @@ from app.api.v1.projects import (
     media_router,
     projects_router,
 )
+from app.api.v1.settings import settings_router
 
 api_v1_router = APIRouter()
 api_v1_router.include_router(health_router)
 api_v1_router.include_router(auth_router)
+api_v1_router.include_router(settings_router)
 api_v1_router.include_router(models_router)
 api_v1_router.include_router(jobs_router)
 api_v1_router.include_router(projects_router)

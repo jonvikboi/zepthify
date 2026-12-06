@@ -25,6 +25,7 @@ interface EditorTopBarProps {
   onImportMedia: () => void;
   onReplaceSource: () => void;
   onImportDepthMap: () => void;
+  onOpenArchive: () => void;
   onSaveNow: () => void;
   onOpenShortcuts: () => void;
   onOpenExport: () => void;
@@ -39,6 +40,7 @@ export function EditorTopBar({
   onImportMedia,
   onReplaceSource,
   onImportDepthMap,
+  onOpenArchive,
   onSaveNow,
   onOpenShortcuts,
   onOpenExport,
@@ -79,6 +81,16 @@ export function EditorTopBar({
       window.removeEventListener("keydown", handleEsc);
     };
   }, [openMenu]);
+
+  useEffect(() => {
+    if (!isEditingName) return;
+    const cleaned = draftName.trim();
+    if (!cleaned || cleaned === projectName) return;
+    const timer = window.setTimeout(() => {
+      onRenameProject(cleaned);
+    }, 750);
+    return () => window.clearTimeout(timer);
+  }, [isEditingName, draftName, projectName, onRenameProject]);
 
   const commitName = () => {
     setIsEditingName(false);
@@ -228,11 +240,23 @@ export function EditorTopBar({
                   role="menuitem"
                   onClick={() => {
                     setOpenMenu(null);
+                    onOpenArchive();
+                  }}
+                  className="flex w-full items-center justify-between rounded px-2.5 py-2 text-left text-xs text-z-text-primary hover:bg-z-elevated cursor-pointer"
+                >
+                  <span>Export Project Archive...</span>
+                  <kbd className="font-mono text-[10px] text-z-text-muted">.zepth</kbd>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setOpenMenu(null);
                     onOpenExport();
                   }}
                   className="flex w-full items-center justify-between rounded px-2.5 py-2 text-left text-xs text-z-text-primary hover:bg-z-elevated cursor-pointer"
                 >
-                  <span>Export...</span>
+                  <span>Export Deliverable...</span>
                   <kbd className="font-mono text-[10px] text-z-text-muted">Ctrl+E</kbd>
                 </button>
               </div>

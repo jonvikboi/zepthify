@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import {
+  Archive,
   ArrowUpRight,
   Copy,
   Film,
@@ -11,7 +12,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import { resolveApiAssetUrl } from "@/lib/api/client";
+import { getProjectArchiveDownloadUrl, resolveApiAssetUrl } from "@/lib/api/client";
 import { cn } from "@/lib/utils";
 import type { ProjectRead, ProjectStatus } from "@/types/api";
 
@@ -188,6 +189,15 @@ export function ProjectItem({
           >
             <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
+          <a
+            href={getProjectArchiveDownloadUrl(project.id)}
+            download={`${project.name}.zepth.zip`}
+            aria-label={`Export archive for ${project.name}`}
+            title="Export Project Archive (.zepth.zip)"
+            className="flex h-8 w-8 items-center justify-center rounded text-z-text-muted transition-colors hover:bg-z-elevated hover:text-z-text-primary cursor-pointer"
+          >
+            <Archive className="h-3.5 w-3.5" aria-hidden="true" />
+          </a>
           <button
             type="button"
             onClick={() => onDuplicate(project)}
@@ -299,6 +309,15 @@ export function ProjectItem({
             >
               <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
+            <a
+              href={getProjectArchiveDownloadUrl(project.id)}
+              download={`${project.name}.zepth.zip`}
+              aria-label={`Export archive for ${project.name}`}
+              title="Export Project Archive (.zepth.zip)"
+              className="flex h-7 w-7 items-center justify-center rounded text-z-text-muted transition-colors hover:bg-z-elevated hover:text-z-text-primary cursor-pointer"
+            >
+              <Archive className="h-3.5 w-3.5" aria-hidden="true" />
+            </a>
             <button
               type="button"
               onClick={() => onDuplicate(project)}

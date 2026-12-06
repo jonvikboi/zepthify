@@ -184,17 +184,21 @@ Deletes an owned project, cascading DB child rows (`media_assets`, `depth_result
 - Streams metadata (including FFprobe `video_codec`, `audio_codec`, `has_audio`, `is_vfr`, `has_strip`), original source file (supports HTTP `Range` for video scrubbing), poster thumbnail, or horizontal multi-frame timeline filmstrip JPEG (`/strip`) with strict `owner_id == current_user.id` enforcement. Video uploads enforce `MAX_VIDEO_DURATION_SECONDS=60` (`422 VIDEO_TOO_LONG`).
 
 ### `POST /api/v1/projects/{project_id}/depth-results/import` & `GET /api/v1/depth-results/{depth_result_id}/preview`
-- Imports an external grayscale depth image into `storage/cache/depth/` (`model_id: "imported/user-depth-map"`) and streams it back for real-time 2D Canvas grading.
+- `POST /projects/{project_id}/depth-results/import?depth_convention=near_white|far_white|raw_distance_z`: Validates and imports an external depth map (`PNG` 8/16-bit, `TIFF`, `JPEG`, `WebP`, or `NumPy .npy` `float16`/`float32`/`float64`/`uint8`/`uint16` with `allow_pickle=False`). Enforces 2D shape, finite numeric values (rejecting `NaN`/`Inf` and non-positive `raw_distance_z`), aspect ratio compatibility against source media, and generates canonical `_raw.npy`/`_prox.npy` + `_norm16.png` + `_gray8.png` artifacts (`model_id: "imported/user-depth-map"`).
+
+### `GET /api/v1/projects/{project_id}/archive` & `POST /api/v1/projects/import-archive`
+- `GET /projects/{project_id}/archive?include_depth_cache=true&include_previews=true`: Streams a versioned Zepthify project archive (`.zepth.zip`, `format: "zepthify-project-archive"`, `schema_version: "1.0"`) containing `manifest.json`, source media, adjustment settings & presets, required model metadata, optional cached depth predictions, and optional preview/filmstrip images.
+- `POST /projects/import-archive` (`multipart/form-data`, `file`): Validates ZIP magic bytes, schema version, path safety (rejecting `..`, leading `/`, `\`, drive colons, symlinks, special device nodes, and encrypted entries), streaming uncompressed size ceilings (`<= 550 MB` per entry, `<= 1.2 GB` total, `<= 120x` compression ratio), media magic bytes, and `.npy` safety (`allow_pickle=False`). Assigns fresh UUIDs and `owner_id = current_user.id` and returns `201 Created` (`ProjectRead`).
 
 ### `PUT /api/v1/projects/{project_id}/settings`
-- Persists non-destructive `EditorSettings` (`selected_model_id`, `process_res`, `preferred_device`, `colormap`, `invert`, `near_clip`, `far_clip`, `gamma`, `contrast`, `brightness`, `percentile_norm`, `gaussian_smoothing`, `edge_refinement`, `presets`) into SQLite for autosave and `Ctrl+S`.
+- Persists non-destructive `EditorSettings` (`selected_model_id`, `process_res`, `preferred_device`, `colormap`, `invert`, `near_clip`, `far_clip`, `gamma`, `contrast`, `brightness`, `percentile_norm`, `gaussian_smoothing`, `edge_refinement`, `temporal_smoothing`, `video_fps_mode`, `stabilization_mode`, `trim_start`, `trim_end`, `active_depth_result_id`, `presets`) into SQLite for debounced autosave, `keepalive` project-switch flushes, and `Ctrl+S`.
 
 ### `GET /api/v1/exports`
-Returns `{ "items": ExportRecordRead[], "total": number }` scoped to `current_user.id`.
+Returns `{ "items": ExportRecordRead[], "total": number }` scoped to `current_user.id` (includes `project_name`, `mime_type`, `width`, `height`, `duration_seconds`, `frame_count`, `has_thumbnail`, `has_metadata`).
 
 ---
 
-## 5. Depth Anything 3 Models, Inference Jobs, SSE Progress & Image Exports (Implemented — Phase 5)
+## 5. Depth Anything 3 Models, Inference Jobs, SSE Progress & Deliverables (Implemented — Phases 5–7)
 
 All routes below require an authenticated session (`401 UNAUTHORIZED` otherwise) and enforce `owner_id == current_user.id` (`403 FORBIDDEN` on cross-user access). State-changing routes also require valid `Origin` + `X-CSRF-Token`.
 
@@ -227,11 +231,11 @@ Enqueues a serialized single-GPU image or video depth estimation job (`batch_siz
 - **Consent-Gated Hardware Errors:** On `CUDA_UNAVAILABLE` (`503`) or `VRAM_EXHAUSTED` (`507` / failed job), returns `suggested_retry` (`{ "requires_user_consent": true, "model_id": "...", "process_res": 378, "device": "cuda" | "cpu", "description": "..." }`) without silently mutating user settings.
 
 ### `GET /api/v1/jobs/{job_id}` & `GET /api/v1/jobs/{job_id}/events`
-- `GET /jobs/{job_id}`: Returns persistent `ProcessingJobRead` (including `cache_hit`, `result_depth_id`, and `suggested_retry`).
-- `GET /jobs/{job_id}/events`: Server-Sent Events (`text/event-stream`) streaming `event: progress` JSON snapshots on every real stage transition until terminal status.
+- `GET /jobs/{job_id}`: Returns persistent `ProcessingJobRead` (including `cache_hit`, `result_depth_id`, `result_export_id`, and `suggested_retry`).
+- `GET /jobs/{job_id}/events`: Server-Sent Events (`text/event-stream`) streaming `event: progress` JSON snapshots on every stage or frame transition until terminal status.
 
 ### `POST /api/v1/jobs/{job_id}/cancel`
-Cooperatively cancels a `queued` or `running` job, cleans up partial cache files, and restores project status.
+Cooperatively cancels a `queued` or `running` inference or export job, terminates any active FFmpeg child processes, cleans up partial cache/export files, and preserves project status.
 
 ### `GET /api/v1/projects/{project_id}/depth-results`, `GET /api/v1/depth-results/{depth_result_id}`, `/preview`, `/video-preview`, & `/strip`
 - Lists or inspects `DepthResultRead` metadata (`width`, `height`, `frame_count`, `fps`, `duration_seconds`, `stabilization_mode`, `inference_ms`, `vram_peak_mb`, `device_type`, `has_video_preview`, `has_raw_video_preview`, `has_strip`).
@@ -239,6 +243,34 @@ Cooperatively cancels a `queued` or `running` job, cleans up partial cache files
 - `/video-preview?mode=stabilized|raw`: Streams fast-scrub H.264 grayscale video depth previews (`HTTP Range` supported) for real-time 60 FPS browser 2D Canvas recoloring.
 - `/strip`: Streams the `D1 Depth` timeline thumbnail strip JPEG.
 
-### `POST /api/v1/projects/{project_id}/exports` & `GET /api/v1/exports/{export_id}/download`
-- `POST /projects/{project_id}/exports`: Renders deterministic full-resolution image (`png_16bit`, `png_8bit`, `tiff_16bit`) or video (`mp4_h264`, `webm_vp9`, `png_sequence_zip`, supporting `output_mode: "stabilized" | "raw"`, `layout: "depth_only" | "side_by_side"`, and `preserve_audio: true | false`) deliverables from cached predictions without rerunning AI inference. Returns `201 Created` (`ExportRecordRead`).
-- `GET /exports/{export_id}/download`: Streams the rendered file attachment (`403 FORBIDDEN` on cross-user access).
+### `POST /api/v1/projects/{project_id}/exports`, `POST /api/v1/projects/{project_id}/export-jobs`, & `POST /api/v1/projects/{project_id}/exports/estimate`
+- Supported image `export_format`: `png_gray8` (8-bit single-channel grayscale PNG), `png_16bit` (16-bit `uint16` grayscale PNG strictly derived from `float32`/`uint16` depth), `png_color` (8-bit RGB LUT PNG), `png_8bit`, `tiff_16bit`, `jpeg` (`jpeg_quality: 1..100`), `npy_float32` (raw `float32` relative model prediction `.npy`, explicitly labeled non-metric).
+- Supported video `export_format`: `mp4_h264`, `webm_vp9`, `png_sequence_zip` with custom `target_width`/`target_height`, `target_fps`, `quality_preset` (`high` | `balanced` | `compact`) / `crf`, `trim_start`/`trim_end`, `preserve_audio`, `output_filename`, and `include_metadata_json`.
+- `POST /projects/{project_id}/exports`: Synchronous export (`201 Created` `ExportRecordRead`).
+- `POST /projects/{project_id}/export-jobs`: Background export job (`202 Accepted` `ProcessingJobRead`) with live SSE progress and cooperative cancellation (`result_export_id` populated on completion).
+- `POST /projects/{project_id}/exports/estimate`: Computes exact output dimensions, frame count, FPS, duration, and estimated file size range (`ExportEstimateResponse`).
+
+### `GET /api/v1/exports/{export_id}`, `/download`, `/thumbnail`, `/metadata` & `DELETE /api/v1/exports/{export_id}`
+- `GET /exports/{export_id}`: Returns `ExportRecordRead` (`403 FORBIDDEN` on cross-user access).
+- `GET /exports/{export_id}/download`: Streams rendered deliverable attachment.
+- `GET /exports/{export_id}/thumbnail`: Streams JPEG preview thumbnail (`image/jpeg`).
+- `GET /exports/{export_id}/metadata`: Downloads companion `.metadata.json` (documents model, dimensions, adjustments, and explicit relative non-metric depth notice — never labels relative depth as meters).
+- `DELETE /exports/{export_id}`: Deletes an owned export record, its deliverable file, companion metadata JSON, and thumbnail (`204 No Content`).
+
+---
+
+## 6. User Preferences, Storage Telemetry, Cache Management & Account Settings (Implemented — Phase 7)
+
+### `GET /api/v1/settings` & `PUT /api/v1/settings`
+Reads or updates `UserPreferences` (`default_image_model_id`, `default_video_model_id`, `default_process_res`, `preferred_device`, `default_colormap`, `default_image_export_format`, `default_video_export_format`, `default_jpeg_quality`, `default_video_quality`, `default_include_metadata`, `default_preserve_audio`, and reusable `saved_presets`). Newly created projects inherit the user's saved defaults automatically.
+
+### `GET /api/v1/settings/storage`
+Computes strictly per-user (`owner_id == current_user.id`) byte totals and item counts across `uploads`, `thumbnails`, `depth_cache`, and `exports`, plus local drive free/total capacity.
+
+### `POST /api/v1/settings/cache/clear`
+- **Request:** `{ "target": "depth_cache" | "exports" | "all_cache", "confirm": true }` (`422 CONFIRMATION_REQUIRED` when `confirm != true`).
+- Deletes only `current_user.id`'s cached `DepthResult`s and/or `ExportRecord`s while preserving source `MediaAsset` uploads and strictly isolating all other users' data.
+
+### `PATCH /api/v1/auth/account` & `POST /api/v1/auth/sessions/revoke-others`
+- `PATCH /auth/account`: Updates `display_name` and/or changes account password (verifying `current_password` via Argon2id and revoking other active sessions upon password rotation).
+- `POST /auth/sessions/revoke-others`: Revokes all active sessions for `current_user.id` except the current session.

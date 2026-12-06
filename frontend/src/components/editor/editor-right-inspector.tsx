@@ -1,6 +1,6 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -19,9 +19,17 @@ import {
 import { useState, type ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { fetchBackendHealth } from "@/lib/api/client";
+import {
+  fetchBackendHealth,
+  fetchUserSettings,
+  updateUserSettings,
+} from "@/lib/api/client";
 import { DEPTH_PALETTES, getPaletteCssGradient } from "@/lib/depth-luts";
-import { DEFAULT_ADJUSTMENTS, useEditorStore } from "@/stores/editor-store";
+import {
+  DEFAULT_ADJUSTMENTS,
+  STUDIO_BUILTIN_PRESETS,
+  useEditorStore,
+} from "@/stores/editor-store";
 import { cn } from "@/lib/utils";
 import type {
   DepthAdjustments,
@@ -252,15 +260,37 @@ export function EditorRightInspector({
   const applyPreset = useEditorStore((s) => s.applyPreset);
   const deletePreset = useEditorStore((s) => s.deletePreset);
 
+  const queryClient = useQueryClient();
   const [presetName, setPresetName] = useState("");
+  const [saveGlobally, setSaveGlobally] = useState(true);
   const healthQuery = useQuery({
     queryKey: ["system", "health"],
     queryFn: fetchBackendHealth,
   });
+  const prefsQuery = useQuery({
+    queryKey: ["settings", "preferences"],
+    queryFn: fetchUserSettings,
+    staleTime: 30_000,
+  });
+
+  const saveGlobalPresetMutation = useMutation({
+    mutationFn: (newPreset: NonNullable<ReturnType<typeof saveCurrentAsPreset>>) => {
+      const existing = prefsQuery.data?.saved_presets ?? [];
+      return updateUserSettings({
+        saved_presets: [...existing, newPreset],
+      });
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["settings", "preferences"] });
+    },
+  });
 
   const handleSavePreset = () => {
     if (!presetName.trim()) return;
-    saveCurrentAsPreset(presetName);
+    const created = saveCurrentAsPreset(presetName);
+    if (created && saveGlobally) {
+      saveGlobalPresetMutation.mutate(created);
+    }
     setPresetName("");
   };
 
@@ -872,6 +902,30 @@ export function EditorRightInspector({
               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
               Save
             </Button>
+          </div>
+
+          <label className="flex items-center justify-between gap-2 text-[11px] text-z-text-secondary cursor-pointer">
+            <span>Reuse across all projects</span>
+            <input
+              type="checkbox"
+              checked={saveGlobally}
+              onChange={(e) => setSaveGlobally(e.target.checked)}
+              className="h-3.5 w-3.5 accent-[#B5F36D]"
+            />
+          </label>
+
+          {/* Quick Studio Starter Presets */}
+          <div className="flex flex-wrap gap-1 pt-0.5">
+            {STUDIO_BUILTIN_PRESETS.slice(0, 3).map((bp) => (
+              <button
+                key={bp.id}
+                type="button"
+                onClick={() => applyPreset(bp)}
+                className="rounded border border-z-border bg-z-bg px-2 py-1 font-mono text-[10px] text-z-text-secondary transition-colors hover:border-z-accent hover:text-z-accent cursor-pointer"
+              >
+                {bp.name.split(" (")[0]}
+              </button>
+            ))}
           </div>
 
           {presets.length > 0 ? (

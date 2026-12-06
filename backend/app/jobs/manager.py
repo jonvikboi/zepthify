@@ -29,8 +29,15 @@ from sqlalchemy.orm import Session as OrmSession
 
 from app.api.errors import AppError
 from app.core.config import Settings, get_settings
-from app.db.models import DepthResult, MediaAsset, ProcessingJob, Project
+from app.db.models import DepthResult, EditorSettings, ExportRecord, MediaAsset, ProcessingJob, Project
 from app.db.session import SessionLocal
+from app.exports.image_exporter import ALL_IMAGE_EXPORT_FORMATS, render_image_export_file
+from app.exports.video_exporter import (
+    ALL_VIDEO_EXPORT_FORMATS,
+    VideoExportCancelledError,
+    render_video_export_file,
+    resolve_video_export_plan,
+)
 from app.inference.manager import (
     InferenceCancelledError,
     InferenceError,
@@ -38,6 +45,7 @@ from app.inference.manager import (
     get_model_manager,
 )
 from app.inference.registry import DEFAULT_IMAGE_MODEL_ID, DEFAULT_VIDEO_MODEL_ID
+from app.processing.image.luts import DepthAdjustmentParams
 from app.processing.image.pipeline import (
     ImagePipelineError,
     compute_inference_cache_signature,
@@ -169,7 +177,8 @@ class JobManager:
                 )
                 job.completed_at = now
                 job.updated_at = now
-                affected_project_ids.add(job.project_id)
+                if job.job_type in ("image_depth", "video_depth"):
+                    affected_project_ids.add(job.project_id)
 
             for pid in affected_project_ids:
                 proj = db.scalar(select(Project).where(Project.id == pid))
@@ -394,6 +403,175 @@ class JobManager:
     # Backwards-compatible alias
     enqueue_image_depth_job = enqueue_depth_job
 
+    def enqueue_export_job(
+        self,
+        db: OrmSession,
+        *,
+        project_id: str,
+        owner_id: str,
+        export_params: dict[str, Any],
+    ) -> ProcessingJob:
+        """Validate and enqueue a cancellable background image or video export job."""
+        self.start()
+
+        project = db.scalar(select(Project).where(Project.id == project_id))
+        if project is None:
+            raise AppError(status_code=404, code="PROJECT_NOT_FOUND", message="Project not found.")
+        if project.owner_id != owner_id:
+            raise AppError(
+                status_code=403,
+                code="FORBIDDEN",
+                message="You do not have permission to export this project.",
+            )
+
+        depth_result_id = export_params.get("depth_result_id")
+        if depth_result_id:
+            depth_row = db.scalar(
+                select(DepthResult).where(
+                    DepthResult.id == str(depth_result_id),
+                    DepthResult.project_id == project.id,
+                    DepthResult.owner_id == owner_id,
+                )
+            )
+        else:
+            es = db.scalar(select(EditorSettings).where(EditorSettings.project_id == project.id))
+            preferred_depth_id = es.active_depth_result_id if es else None
+            depth_row = None
+            if preferred_depth_id:
+                depth_row = db.scalar(
+                    select(DepthResult).where(
+                        DepthResult.id == preferred_depth_id,
+                        DepthResult.project_id == project.id,
+                        DepthResult.owner_id == owner_id,
+                    )
+                )
+            if depth_row is None:
+                depth_row = db.scalar(
+                    select(DepthResult)
+                    .where(
+                        DepthResult.project_id == project.id,
+                        DepthResult.owner_id == owner_id,
+                    )
+                    .order_by(desc(DepthResult.created_at))
+                    .limit(1)
+                )
+
+        if depth_row is None:
+            raise AppError(
+                status_code=422,
+                code="DEPTH_RESULT_NOT_FOUND",
+                message="Generate or import a depth map before exporting.",
+            )
+
+        asset = db.scalar(
+            select(MediaAsset).where(
+                MediaAsset.id == depth_row.media_asset_id,
+                MediaAsset.owner_id == owner_id,
+            )
+        )
+        if asset is None:
+            raise AppError(
+                status_code=404,
+                code="MEDIA_NOT_FOUND",
+                message="Original source media for this depth result could not be found.",
+            )
+
+        is_video = project.media_type == "video"
+        export_format = str(export_params.get("export_format", "mp4_h264" if is_video else "png_16bit"))
+        estimated_frames = 1
+
+        if is_video:
+            if export_format not in ALL_VIDEO_EXPORT_FORMATS:
+                raise AppError(
+                    status_code=422,
+                    code="VALIDATION_ERROR",
+                    message=f"Unsupported video export format '{export_format}'.",
+                )
+            if not depth_row.frames_dir_key:
+                raise AppError(
+                    status_code=422,
+                    code="VALIDATION_ERROR",
+                    message="Run Depth Anything 3 video inference before exporting video deliverables.",
+                )
+            manifest_path = (
+                self._storage.safe_resolve(self._storage.depth_cache_dir, depth_row.frames_dir_key)
+                / "manifest.json"
+            )
+            if not manifest_path.is_file():
+                raise AppError(
+                    status_code=422,
+                    code="DEPTH_RESULT_NOT_FOUND",
+                    message="Cached video depth frames are missing on disk.",
+                )
+            try:
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                plan = resolve_video_export_plan(
+                    manifest=manifest,
+                    layout=export_params.get("layout", "depth_only"),
+                    target_width=export_params.get("target_width"),
+                    target_height=export_params.get("target_height"),
+                    target_fps=export_params.get("target_fps"),
+                    export_trim_start=export_params.get("trim_start"),
+                    export_trim_end=export_params.get("trim_end"),
+                )
+                estimated_frames = max(1, int(plan["out_frame_count"]))
+            except VideoPipelineError as exc:
+                raise AppError(status_code=422, code=exc.code, message=exc.message) from exc
+        else:
+            if export_format not in ALL_IMAGE_EXPORT_FORMATS:
+                raise AppError(
+                    status_code=422,
+                    code="VALIDATION_ERROR",
+                    message=f"Unsupported image export format '{export_format}'.",
+                )
+
+        resolved_params = dict(export_params)
+        resolved_params["depth_result_id"] = depth_row.id
+        resolved_params["export_format"] = export_format
+
+        now = _utc_now()
+        job = ProcessingJob(
+            id=str(uuid.uuid4()),
+            project_id=project.id,
+            media_asset_id=asset.id,
+            owner_id=owner_id,
+            job_type="video_export" if is_video else "image_export",
+            status="queued",
+            stage="queued",
+            progress_pct=0.0,
+            processed_frames=0,
+            total_frames=estimated_frames,
+            params_json=json.dumps(resolved_params),
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(job)
+        db.commit()
+        db.refresh(job)
+
+        cancel_evt = threading.Event()
+        with self._cancel_lock:
+            self._cancel_events[job.id] = cancel_evt
+
+        try:
+            self._queue.put_nowait(job.id)
+        except queue.Full as exc:
+            job.status = "failed"
+            job.stage = "failed"
+            job.error_code = "QUEUE_FULL"
+            job.error_message = "Local worker queue is full. Wait for active jobs to complete."
+            job.completed_at = _utc_now()
+            db.commit()
+            with self._cancel_lock:
+                self._cancel_events.pop(job.id, None)
+            raise AppError(
+                status_code=429,
+                code="QUEUE_FULL",
+                message="Local processing queue is full. Try again once active jobs finish.",
+            ) from exc
+
+        return job
+
     def get_job_for_owner(
         self,
         db: OrmSession,
@@ -437,10 +615,11 @@ class JobManager:
             job.status = "cancelled"
             job.stage = "cancelled"
             job.error_code = "JOB_CANCELLED"
-            job.error_message = "Cancelled before GPU execution started."
+            job.error_message = "Cancelled before execution started."
             job.completed_at = now
             job.updated_at = now
-            self._restore_project_status_after_abort(db, job.project_id, now)
+            if job.job_type in ("image_depth", "video_depth"):
+                self._restore_project_status_after_abort(db, job.project_id, now)
             db.commit()
             db.refresh(job)
         else:
@@ -467,7 +646,9 @@ class JobManager:
             job.updated_at = _utc_now()
             db.commit()
 
-    def _update_frame_progress(self, job_id: str, processed: int, total: int) -> None:
+    def _update_frame_progress(
+        self, job_id: str, processed: int, total: int, stage: str = "inferring_frames"
+    ) -> None:
         with self._session_factory() as db:
             job = db.scalar(select(ProcessingJob).where(ProcessingJob.id == job_id))
             if job is None or job.status not in ("queued", "running"):
@@ -478,7 +659,7 @@ class JobManager:
             job.processed_frames = processed
             job.total_frames = safe_total
             job.progress_pct = round(min(99.5, (processed / safe_total) * 100.0), 1)
-            job.stage = "inferring_frames"
+            job.stage = stage
             job.updated_at = _utc_now()
             db.commit()
 
@@ -653,15 +834,17 @@ class JobManager:
                 job.status = "cancelled"
                 job.stage = "cancelled"
                 job.error_code = "JOB_CANCELLED"
-                job.error_message = "Inference cancelled by user."
+                job.error_message = "Job cancelled by user."
                 job.completed_at = now
                 job.updated_at = now
-                self._restore_project_status_after_abort(db, job.project_id, now)
+                if job.job_type in ("image_depth", "video_depth"):
+                    self._restore_project_status_after_abort(db, job.project_id, now)
                 db.commit()
                 return
 
             params: dict[str, Any] = json.loads(job.params_json or "{}")
             job_type = job.job_type
+            is_export_job = job_type in ("video_export", "image_export")
             project_id = job.project_id
             owner_id = job.owner_id
             media_asset_id = job.media_asset_id
@@ -679,7 +862,8 @@ class JobManager:
                 job.error_message = "Source media asset no longer exists."
                 job.completed_at = now
                 job.updated_at = now
-                self._restore_project_status_after_abort(db, project_id, now)
+                if not is_export_job:
+                    self._restore_project_status_after_abort(db, project_id, now)
                 db.commit()
                 return
 
@@ -687,7 +871,7 @@ class JobManager:
             asset_id: str = asset.id
             now = _utc_now()
             job.status = "running"
-            job.stage = "validating_input"
+            job.stage = "encoding_frames" if is_export_job else "validating_input"
             job.started_at = now
             job.updated_at = now
             db.commit()
@@ -695,7 +879,16 @@ class JobManager:
         depth_id = str(uuid.uuid4())
 
         try:
-            if job_type == "video_depth":
+            if is_export_job:
+                self._execute_export_job(
+                    job_id=job_id,
+                    job_type=job_type,
+                    project_id=project_id,
+                    owner_id=owner_id,
+                    source_path=source_path,
+                    params=params,
+                )
+            elif job_type == "video_depth":
                 self._execute_video_depth_job(
                     job_id=job_id,
                     depth_id=depth_id,
@@ -716,8 +909,9 @@ class JobManager:
                     params=params,
                 )
 
-        except InferenceCancelledError:
-            _cleanup_partial_depth_files(self._storage, project_id, depth_id, job_id=job_id)
+        except (InferenceCancelledError, VideoExportCancelledError):
+            if not is_export_job:
+                _cleanup_partial_depth_files(self._storage, project_id, depth_id, job_id=job_id)
             with self._session_factory() as db:
                 now = _utc_now()
                 job_row = db.scalar(select(ProcessingJob).where(ProcessingJob.id == job_id))
@@ -725,14 +919,20 @@ class JobManager:
                     job_row.status = "cancelled"
                     job_row.stage = "cancelled"
                     job_row.error_code = "JOB_CANCELLED"
-                    job_row.error_message = "Inference job cancelled by user."
+                    job_row.error_message = (
+                        "Export cancelled by user."
+                        if is_export_job
+                        else "Inference job cancelled by user."
+                    )
                     job_row.completed_at = now
                     job_row.updated_at = now
-                self._restore_project_status_after_abort(db, project_id, now)
+                if not is_export_job:
+                    self._restore_project_status_after_abort(db, project_id, now)
                 db.commit()
 
         except InferenceError as exc:
-            _cleanup_partial_depth_files(self._storage, project_id, depth_id, job_id=job_id)
+            if not is_export_job:
+                _cleanup_partial_depth_files(self._storage, project_id, depth_id, job_id=job_id)
             with self._session_factory() as db:
                 now = _utc_now()
                 job_row = db.scalar(select(ProcessingJob).where(ProcessingJob.id == job_id))
@@ -746,13 +946,14 @@ class JobManager:
                         job_row.suggestion_json = json.dumps(exc.suggested_retry)
                     job_row.completed_at = now
                     job_row.updated_at = now
-                if proj_row is not None:
+                if not is_export_job and proj_row is not None:
                     proj_row.status = "failed"
                     proj_row.updated_at = now
                 db.commit()
 
         except (ImagePipelineError, VideoPipelineError, VideoProbeError) as exc:
-            _cleanup_partial_depth_files(self._storage, project_id, depth_id, job_id=job_id)
+            if not is_export_job:
+                _cleanup_partial_depth_files(self._storage, project_id, depth_id, job_id=job_id)
             with self._session_factory() as db:
                 now = _utc_now()
                 job_row = db.scalar(select(ProcessingJob).where(ProcessingJob.id == job_id))
@@ -764,13 +965,14 @@ class JobManager:
                     job_row.error_message = exc.message
                     job_row.completed_at = now
                     job_row.updated_at = now
-                if proj_row is not None:
+                if not is_export_job and proj_row is not None:
                     proj_row.status = "failed"
                     proj_row.updated_at = now
                 db.commit()
 
         except Exception as exc:
-            _cleanup_partial_depth_files(self._storage, project_id, depth_id, job_id=job_id)
+            if not is_export_job:
+                _cleanup_partial_depth_files(self._storage, project_id, depth_id, job_id=job_id)
             with self._session_factory() as db:
                 now = _utc_now()
                 job_row = db.scalar(select(ProcessingJob).where(ProcessingJob.id == job_id))
@@ -782,7 +984,7 @@ class JobManager:
                     job_row.error_message = f"Unexpected processing failure: {exc}"
                     job_row.completed_at = now
                     job_row.updated_at = now
-                if proj_row is not None:
+                if not is_export_job and proj_row is not None:
                     proj_row.status = "failed"
                     proj_row.updated_at = now
                 db.commit()
@@ -849,6 +1051,12 @@ class JobManager:
                     if proj_row is not None:
                         proj_row.status = "completed"
                         proj_row.updated_at = now
+                    es_row = db.scalar(
+                        select(EditorSettings).where(EditorSettings.project_id == project_id)
+                    )
+                    if es_row is not None:
+                        es_row.active_depth_result_id = cached.id
+                        es_row.updated_at = now
                     db.commit()
                     return
 
@@ -936,6 +1144,12 @@ class JobManager:
             if proj_row is not None:
                 proj_row.status = "completed"
                 proj_row.updated_at = now
+            es_row = db.scalar(
+                select(EditorSettings).where(EditorSettings.project_id == project_id)
+            )
+            if es_row is not None:
+                es_row.active_depth_result_id = depth_record.id
+                es_row.updated_at = now
 
             db.commit()
 
@@ -1016,6 +1230,12 @@ class JobManager:
                     if proj_row is not None:
                         proj_row.status = "completed"
                         proj_row.updated_at = now
+                    es_row = db.scalar(
+                        select(EditorSettings).where(EditorSettings.project_id == project_id)
+                    )
+                    if es_row is not None:
+                        es_row.active_depth_result_id = cached.id
+                        es_row.updated_at = now
                     db.commit()
                     return
 
@@ -1119,7 +1339,234 @@ class JobManager:
             if proj_row is not None:
                 proj_row.status = "completed"
                 proj_row.updated_at = now
+            es_row = db.scalar(
+                select(EditorSettings).where(EditorSettings.project_id == project_id)
+            )
+            if es_row is not None:
+                es_row.active_depth_result_id = depth_record.id
+                es_row.updated_at = now
 
+            db.commit()
+
+    def _execute_export_job(
+        self,
+        *,
+        job_id: str,
+        job_type: str,
+        project_id: str,
+        owner_id: str,
+        source_path: Path,
+        params: dict[str, Any],
+    ) -> None:
+        with self._session_factory() as db:
+            proj = db.scalar(select(Project).where(Project.id == project_id))
+            depth_id = params.get("depth_result_id")
+            depth_row = db.scalar(
+                select(DepthResult).where(
+                    DepthResult.id == str(depth_id),
+                    DepthResult.project_id == project_id,
+                    DepthResult.owner_id == owner_id,
+                )
+            )
+            es = db.scalar(select(EditorSettings).where(EditorSettings.project_id == project_id))
+            if proj is None or depth_row is None:
+                raise ImagePipelineError("DEPTH_RESULT_NOT_FOUND", "Depth result not found for export.")
+            project_name = proj.name
+            raw_cache_key = depth_row.raw_cache_key
+            aux_key = depth_row.confidence_key
+            preview_16bit_key = depth_row.preview_16bit_key
+            frames_dir_key = depth_row.frames_dir_key
+            depth_result_id = depth_row.id
+            model_meta = {
+                "model_id": depth_row.model_id,
+                "process_res": depth_row.process_res,
+                "device_type": depth_row.device_type,
+                "normalization_mode": depth_row.normalization_mode,
+                "min_raw_prediction": depth_row.min_depth,
+                "max_raw_prediction": depth_row.max_depth,
+            }
+            raw_adj = params.get("adjustments")
+            if isinstance(raw_adj, dict):
+                adj = DepthAdjustmentParams(
+                    colormap=str(raw_adj.get("colormap", "grayscale")),
+                    invert=bool(raw_adj.get("invert", False)),
+                    near_clip=float(raw_adj.get("near_clip", 0.0)),
+                    far_clip=float(raw_adj.get("far_clip", 1.0)),
+                    gamma=float(raw_adj.get("gamma", 1.0)),
+                    contrast=float(raw_adj.get("contrast", 1.0)),
+                    brightness=float(raw_adj.get("brightness", 0.0)),
+                    percentile_norm=bool(raw_adj.get("percentile_norm", True)),
+                    percentile_low=float(raw_adj.get("percentile_low", 1.0)),
+                    percentile_high=float(raw_adj.get("percentile_high", 99.0)),
+                    gaussian_smoothing=float(raw_adj.get("gaussian_smoothing", 0.0)),
+                    edge_refinement=float(raw_adj.get("edge_refinement", 0.0)),
+                )
+            elif es is not None:
+                adj = DepthAdjustmentParams(
+                    colormap=es.colormap,
+                    invert=es.invert,
+                    near_clip=es.near_clip,
+                    far_clip=es.far_clip,
+                    gamma=es.gamma,
+                    contrast=es.contrast,
+                    brightness=es.brightness,
+                    percentile_norm=es.percentile_norm,
+                    gaussian_smoothing=es.gaussian_smoothing,
+                    edge_refinement=es.edge_refinement,
+                )
+            else:
+                adj = DepthAdjustmentParams()
+
+        export_format = str(params.get("export_format", "mp4_h264" if job_type == "video_export" else "png_16bit"))
+        layout = str(params.get("layout", "depth_only"))
+        include_meta = bool(params.get("include_metadata_json", False))
+        output_filename = params.get("output_filename")
+
+        if self._is_job_cancelled(job_id):
+            raise VideoExportCancelledError()
+
+        if job_type == "video_export":
+            if not frames_dir_key:
+                raise VideoPipelineError("DEPTH_RESULT_NOT_FOUND", "Video depth frames missing.")
+            last_commit_t = 0.0
+
+            def _throttled_export_progress(done: int, total: int) -> None:
+                nonlocal last_commit_t
+                now_t = time.monotonic()
+                if done == 1 or done >= total or (now_t - last_commit_t) >= 0.10:
+                    last_commit_t = now_t
+                    self._update_frame_progress(job_id, done, total, stage="encoding_frames")
+
+            rendered_v = render_video_export_file(
+                exports_dir=self._storage.exports_dir,
+                depth_cache_dir=self._storage.depth_cache_dir,
+                thumbnails_dir=self._storage.thumbnails_dir,
+                project_id=project_id,
+                project_name=project_name,
+                source_video_path=source_path,
+                frames_dir_key=frames_dir_key,
+                adjustments=adj,
+                export_format=export_format,  # type: ignore[arg-type]
+                layout=layout,  # type: ignore[arg-type]
+                output_mode=str(params.get("output_mode", "stabilized")),  # type: ignore[arg-type]
+                temporal_smoothing=float(params.get("temporal_smoothing", 0.25)),
+                preserve_audio=bool(params.get("preserve_audio", True)),
+                quality_preset=str(params.get("quality_preset", "balanced")),  # type: ignore[arg-type]
+                crf=(int(params["crf"]) if params.get("crf") is not None else None),
+                target_width=(
+                    int(params["target_width"]) if params.get("target_width") else None
+                ),
+                target_height=(
+                    int(params["target_height"]) if params.get("target_height") else None
+                ),
+                target_fps=(
+                    float(params["target_fps"]) if params.get("target_fps") else None
+                ),
+                export_trim_start=(
+                    float(params["trim_start"]) if params.get("trim_start") is not None else None
+                ),
+                export_trim_end=(
+                    float(params["trim_end"]) if params.get("trim_end") is not None else None
+                ),
+                output_filename=output_filename,
+                include_metadata_json=include_meta,
+                model_metadata=model_meta,
+                on_frame_progress=_throttled_export_progress,
+                is_cancelled=lambda: self._is_job_cancelled(job_id),
+            )
+            export_id = rendered_v.export_id
+            storage_key = rendered_v.storage_key
+            filename = rendered_v.filename
+            mime_type = rendered_v.mime_type
+            file_size = rendered_v.file_size_bytes
+            out_w = rendered_v.width
+            out_h = rendered_v.height
+            dur_s = rendered_v.duration_seconds
+            f_cnt = rendered_v.frame_count
+            thumb_key = rendered_v.thumbnail_key
+            meta_key = rendered_v.metadata_key
+            meta_dict = rendered_v.metadata_dict
+        else:
+            rendered_i = render_image_export_file(
+                exports_dir=self._storage.exports_dir,
+                depth_cache_dir=self._storage.depth_cache_dir,
+                thumbnails_dir=self._storage.thumbnails_dir,
+                project_id=project_id,
+                project_name=project_name,
+                source_image_path=source_path,
+                raw_cache_key=raw_cache_key,
+                aux_key=aux_key,
+                preview_16bit_key=preview_16bit_key,
+                adjustments=adj,
+                export_format=export_format,  # type: ignore[arg-type]
+                layout=layout,  # type: ignore[arg-type]
+                jpeg_quality=int(params.get("jpeg_quality", 92)),
+                target_width=(
+                    int(params["target_width"]) if params.get("target_width") else None
+                ),
+                target_height=(
+                    int(params["target_height"]) if params.get("target_height") else None
+                ),
+                output_filename=output_filename,
+                include_metadata_json=include_meta,
+                model_metadata=model_meta,
+            )
+            export_id = rendered_i.export_id
+            storage_key = rendered_i.storage_key
+            filename = rendered_i.filename
+            mime_type = rendered_i.mime_type
+            file_size = rendered_i.file_size_bytes
+            out_w = rendered_i.width
+            out_h = rendered_i.height
+            dur_s = None
+            f_cnt = 1
+            thumb_key = rendered_i.thumbnail_key
+            meta_key = rendered_i.metadata_key
+            meta_dict = rendered_i.metadata_dict
+
+        with self._session_factory() as db:
+            if self._is_job_cancelled(job_id):
+                (self._storage.exports_dir / storage_key).unlink(missing_ok=True)
+                if meta_key:
+                    (self._storage.exports_dir / meta_key).unlink(missing_ok=True)
+                if thumb_key:
+                    (self._storage.thumbnails_dir / thumb_key).unlink(missing_ok=True)
+                raise VideoExportCancelledError()
+
+            now = _utc_now()
+            record = ExportRecord(
+                id=export_id,
+                project_id=project_id,
+                depth_result_id=depth_result_id,
+                job_id=job_id,
+                owner_id=owner_id,
+                export_format=export_format,
+                layout=layout,
+                mime_type=mime_type,
+                storage_key=storage_key,
+                filename=filename,
+                file_size_bytes=file_size,
+                width=out_w,
+                height=out_h,
+                duration_seconds=dur_s,
+                frame_count=f_cnt,
+                thumbnail_key=thumb_key,
+                metadata_key=meta_key,
+                metadata_json=json.dumps(meta_dict),
+                created_at=now,
+                updated_at=now,
+            )
+            db.add(record)
+            job_row = db.scalar(select(ProcessingJob).where(ProcessingJob.id == job_id))
+            if job_row is not None:
+                job_row.status = "completed"
+                job_row.stage = "completed"
+                job_row.progress_pct = 100.0
+                job_row.processed_frames = f_cnt or 1
+                job_row.total_frames = max(1, f_cnt or 1)
+                job_row.result_export_id = record.id
+                job_row.completed_at = now
+                job_row.updated_at = now
             db.commit()
 
 

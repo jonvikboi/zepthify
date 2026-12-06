@@ -15,7 +15,9 @@ import { Group, Panel, Separator } from "react-resizable-panels";
 import { EditorBottomBar } from "@/components/editor/editor-bottom-bar";
 import {
   ExportDialog,
+  ImportDepthDialog,
   InferenceRetryDialog,
+  ProjectArchiveDialog,
   ShortcutsDialog,
 } from "@/components/editor/editor-dialogs";
 import { EditorLeftPanel } from "@/components/editor/editor-left-panel";
@@ -28,6 +30,7 @@ import {
   cancelProcessingJob,
   fetchJobStatus,
   fetchProjectDetail,
+  flushEditorSettingsKeepalive,
   importProjectDepthMap,
   saveEditorSettings,
   startProjectDepthJob,
@@ -37,6 +40,7 @@ import {
 } from "@/lib/api/client";
 import { useEditorStore } from "@/stores/editor-store";
 import type {
+  DepthConvention,
   ProcessingJobRead,
   StartDepthJobInput,
   SuggestedRetry,
@@ -88,6 +92,8 @@ export function EditorWorkspace({ projectId }: { projectId: string }) {
 
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [importDepthOpen, setImportDepthOpen] = useState(false);
+  const [archiveOpen, setArchiveOpen] = useState(false);
   const [mobileLeftOpen, setMobileLeftOpen] = useState(false);
   const [mobileRightOpen, setMobileRightOpen] = useState(false);
 
@@ -250,20 +256,53 @@ export function EditorWorkspace({ projectId }: { projectId: string }) {
   // Hydrate Zustand store once server project detail loads
   useEffect(() => {
     if (!project) return;
-    const latestDepthId =
-      project.depth_results.length > 0
-        ? project.depth_results[project.depth_results.length - 1].id
-        : null;
     hydrateFromServer(
       project.id,
       project.media_type,
       project.editor_settings,
-      latestDepthId
+      project.depth_results.map((d) => d.id)
     );
   }, [project, hydrateFromServer]);
 
-  const renameMutation = useMutation({
-    mutationFn: (name: string) => updateProject(projectId, { name }),
+  // Flush any pending unsaved editor settings when switching projects, unmounting, or closing tab
+  useEffect(() => {
+    const flushIfDirty = () => {
+      const snap = useEditorStore.getState();
+      if (snap.projectId === projectId && snap.isDirty) {
+        flushEditorSettingsKeepalive(projectId, {
+          selected_model_id: snap.aiConfig.selected_model_id,
+          process_res: snap.aiConfig.process_res,
+          preferred_device: snap.aiConfig.preferred_device,
+          video_fps_mode: snap.aiConfig.video_fps_mode,
+          stabilization_mode: snap.aiConfig.stabilization_mode,
+          temporal_smoothing: snap.aiConfig.temporal_smoothing,
+          trim_start: snap.trimStart,
+          trim_end: snap.trimEnd,
+          active_depth_result_id: snap.activeDepthResultId,
+          colormap: snap.adjustments.colormap,
+          invert: snap.adjustments.invert,
+          near_clip: snap.adjustments.near_clip,
+          far_clip: snap.adjustments.far_clip,
+          gamma: snap.adjustments.gamma,
+          contrast: snap.adjustments.contrast,
+          brightness: snap.adjustments.brightness,
+          percentile_norm: snap.adjustments.percentile_norm,
+          gaussian_smoothing: snap.adjustments.gaussian_smoothing,
+          edge_refinement: snap.adjustments.edge_refinement,
+          presets: snap.presets,
+        });
+      }
+    };
+    window.addEventListener("pagehide", flushIfDirty);
+    return () => {
+      window.removeEventListener("pagehide", flushIfDirty);
+      flushIfDirty();
+    };
+  }, [projectId]);
+
+  const updateMetadataMutation = useMutation({
+    mutationFn: (payload: { name?: string; description?: string }) =>
+      updateProject(projectId, payload),
     onSuccess: () => {
       void queryClient.invalidateQueries({
         queryKey: ["projects", "detail", projectId],
@@ -283,6 +322,7 @@ export function EditorWorkspace({ projectId }: { projectId: string }) {
         temporal_smoothing: aiConfig.temporal_smoothing,
         trim_start: trimStart,
         trim_end: trimEnd,
+        active_depth_result_id: activeDepthResultId,
         colormap: adjustments.colormap,
         invert: adjustments.invert,
         near_clip: adjustments.near_clip,
@@ -322,7 +362,16 @@ export function EditorWorkspace({ projectId }: { projectId: string }) {
     }, 900);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project?.id, isDirty, adjustments, aiConfig, trimStart, trimEnd, presets]);
+  }, [
+    project?.id,
+    isDirty,
+    adjustments,
+    aiConfig,
+    trimStart,
+    trimEnd,
+    activeDepthResultId,
+    presets,
+  ]);
 
   const uploadMediaMutation = useMutation({
     mutationFn: ({ file, replace }: { file: File; replace: boolean }) =>
@@ -338,14 +387,22 @@ export function EditorWorkspace({ projectId }: { projectId: string }) {
   });
 
   const importDepthMutation = useMutation({
-    mutationFn: (file: File) => importProjectDepthMap(projectId, file),
+    mutationFn: ({
+      file,
+      convention,
+    }: {
+      file: File;
+      convention: DepthConvention;
+    }) => importProjectDepthMap(projectId, file, convention),
     onSuccess: (createdDepth) => {
+      setImportDepthOpen(false);
       setUseDevFixtureDepth(false);
-      setActiveDepthResultId(createdDepth.id);
+      setActiveDepthResultId(createdDepth.id, false);
       setViewMode("split");
       void queryClient.invalidateQueries({
         queryKey: ["projects", "detail", projectId],
       });
+      void queryClient.invalidateQueries({ queryKey: ["projects"] });
     },
   });
 
@@ -465,8 +522,9 @@ export function EditorWorkspace({ projectId }: { projectId: string }) {
   }, []);
 
   const openDepthPicker = useCallback(() => {
-    depthInputRef.current?.click();
-  }, []);
+    importDepthMutation.reset();
+    setImportDepthOpen(true);
+  }, [importDepthMutation]);
 
   const handleMediaFileChange = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -479,7 +537,7 @@ export function EditorWorkspace({ projectId }: { projectId: string }) {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
-    importDepthMutation.mutate(file);
+    importDepthMutation.mutate({ file, convention: "near_white" });
   };
 
   // Global Editor Keyboard Shortcuts (guarded from interfering with text inputs)
@@ -491,6 +549,8 @@ export function EditorWorkspace({ projectId }: { projectId: string }) {
       if (key === "escape") {
         setShortcutsOpen(false);
         setExportOpen(false);
+        setImportDepthOpen(false);
+        setArchiveOpen(false);
         setRetryPrompt(null);
         setMobileLeftOpen(false);
         setMobileRightOpen(false);
@@ -543,6 +603,13 @@ export function EditorWorkspace({ projectId }: { projectId: string }) {
         return;
       }
 
+      if (!mod && !event.altKey && event.key === "\\") {
+        event.preventDefault();
+        const cur = useEditorStore.getState().viewMode;
+        setViewMode(cur === "original" ? "depth" : "original");
+        return;
+      }
+
       if (
         !mod &&
         !event.altKey &&
@@ -591,6 +658,7 @@ export function EditorWorkspace({ projectId }: { projectId: string }) {
     undo,
     redo,
     fitToScreen,
+    setViewMode,
     togglePlaying,
     stepFrames,
   ]);
@@ -663,6 +731,7 @@ export function EditorWorkspace({ projectId }: { projectId: string }) {
   const leftPanelElement = (
     <EditorLeftPanel
       projectMediaType={project.media_type}
+      projectDescription={project.description}
       sourceAsset={sourceAsset}
       depthResults={depthResults}
       processingJobs={processingJobs}
@@ -671,6 +740,10 @@ export function EditorWorkspace({ projectId }: { projectId: string }) {
       onImportMedia={() => openMediaPicker(false)}
       onReplaceSource={() => openMediaPicker(true)}
       onImportDepthMap={openDepthPicker}
+      onOpenArchive={() => setArchiveOpen(true)}
+      onUpdateDescription={(description) =>
+        updateMetadataMutation.mutate({ description })
+      }
     />
   );
 
@@ -749,10 +822,13 @@ export function EditorWorkspace({ projectId }: { projectId: string }) {
       <EditorTopBar
         projectName={project.name}
         hasSourceMedia={Boolean(sourceAsset)}
-        onRenameProject={(newName) => renameMutation.mutate(newName)}
+        onRenameProject={(newName) =>
+          updateMetadataMutation.mutate({ name: newName })
+        }
         onImportMedia={() => openMediaPicker(false)}
         onReplaceSource={() => openMediaPicker(true)}
         onImportDepthMap={openDepthPicker}
+        onOpenArchive={() => setArchiveOpen(true)}
         onSaveNow={triggerSaveNow}
         onOpenShortcuts={() => setShortcutsOpen(true)}
         onOpenExport={() => setExportOpen(true)}
@@ -913,10 +989,34 @@ export function EditorWorkspace({ projectId }: { projectId: string }) {
         mediaType={project.media_type}
         sourceWidth={sourceAsset?.width ?? null}
         sourceHeight={sourceAsset?.height ?? null}
+        sourceDuration={sourceAsset?.duration_seconds ?? null}
+        sourceFps={sourceAsset?.fps ?? null}
         hasAudio={Boolean(sourceAsset?.has_audio)}
         activeDepthResultId={activeDepthResultId}
         hasDepthResult={depthResults.length > 0}
         onClose={() => setExportOpen(false)}
+      />
+      <ImportDepthDialog
+        open={importDepthOpen}
+        isImporting={importDepthMutation.isPending}
+        errorMessage={
+          importDepthMutation.error instanceof ApiClientError
+            ? importDepthMutation.error.message
+            : importDepthMutation.error
+              ? "Failed to import depth map."
+              : null
+        }
+        onImport={(file, convention) =>
+          importDepthMutation.mutate({ file, convention })
+        }
+        onClose={() => setImportDepthOpen(false)}
+      />
+      <ProjectArchiveDialog
+        open={archiveOpen}
+        projectId={project.id}
+        projectName={project.name}
+        hasDepthResult={depthResults.length > 0}
+        onClose={() => setArchiveOpen(false)}
       />
       <InferenceRetryDialog
         open={Boolean(retryPrompt)}

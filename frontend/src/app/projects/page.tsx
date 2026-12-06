@@ -3,48 +3,44 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
+  Archive,
   ArrowUpRight,
-  Cpu,
-  Download,
   Film,
   FolderOpen,
   ImageIcon,
   LayoutGrid,
   List,
-  LogOut,
+  Loader2,
   Menu,
   Plus,
   RefreshCw,
   Search,
-  ShieldCheck,
   X,
 } from "lucide-react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { useState } from "react";
-import { Badge } from "@/components/ui/badge";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useRef, useState, type ChangeEvent } from "react";
 import { Button } from "@/components/ui/button";
+import { ExportsView } from "@/components/workspace/exports-view";
 import { ProjectItem } from "@/components/workspace/project-card";
 import {
   CreateProjectDialog,
   DeleteProjectDialog,
   RenameProjectDialog,
 } from "@/components/workspace/project-dialogs";
+import { SettingsView } from "@/components/workspace/settings-view";
 import { WorkspaceGuard } from "@/components/workspace/workspace-guard";
 import {
   WorkspaceSidebar,
   type WorkspaceSection,
 } from "@/components/workspace/workspace-sidebar";
-import { useLogout } from "@/hooks/use-auth";
 import {
   ApiClientError,
   createProject,
   deleteProject,
   duplicateProject,
-  fetchBackendHealth,
-  fetchExports,
   fetchProjects,
-  getExportDownloadUrl,
+  importProjectArchive,
   updateProject,
 } from "@/lib/api/client";
 import { cn } from "@/lib/utils";
@@ -97,11 +93,18 @@ const SORT_PRESET_MAP: Record<
 
 function ProjectsDashboardContent({ user }: { user: UserRead }) {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const queryClient = useQueryClient();
-  const logoutMutation = useLogout();
+  const archiveInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [activeSection, setActiveSection] =
-    useState<WorkspaceSection>("projects");
+  const initialSectionParam = searchParams.get("section");
+  const initialNewParam = searchParams.get("new");
+
+  const [activeSection, setActiveSection] = useState<WorkspaceSection>(() =>
+    initialSectionParam === "recent" || initialSectionParam === "favourites"
+      ? initialSectionParam
+      : "projects"
+  );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   // Query filter / sort / view state
@@ -112,9 +115,12 @@ function ProjectsDashboardContent({ user }: { user: UserRead }) {
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
 
   // Modal state
-  const [createOpen, setCreateOpen] = useState(false);
-  const [createDefaultType, setCreateDefaultType] =
-    useState<ProjectMediaType>("image");
+  const [createOpen, setCreateOpen] = useState(
+    () => initialNewParam === "image" || initialNewParam === "video"
+  );
+  const [createDefaultType, setCreateDefaultType] = useState<ProjectMediaType>(
+    () => (initialNewParam === "video" ? "video" : "image")
+  );
   const [renamingProject, setRenamingProject] = useState<ProjectRead | null>(
     null
   );
@@ -168,18 +174,6 @@ function ProjectsDashboardContent({ user }: { user: UserRead }) {
     enabled: activeSection === "projects",
   });
 
-  const exportsQuery = useQuery({
-    queryKey: ["exports"],
-    queryFn: fetchExports,
-    enabled: activeSection === "exports",
-  });
-
-  const healthQuery = useQuery({
-    queryKey: ["system", "health"],
-    queryFn: fetchBackendHealth,
-    enabled: activeSection === "settings",
-  });
-
   const invalidateAllProjects = () => {
     void queryClient.invalidateQueries({ queryKey: ["projects"] });
   };
@@ -203,6 +197,22 @@ function ProjectsDashboardContent({ user }: { user: UserRead }) {
       if (variables.openImmediately) {
         router.push(`/editor/${created.id}`);
       }
+    },
+  });
+
+  const importArchiveMutation = useMutation({
+    mutationFn: (file: File) => importProjectArchive(file),
+    onSuccess: (importedProject) => {
+      setActionError(null);
+      invalidateAllProjects();
+      router.push(`/editor/${importedProject.id}`);
+    },
+    onError: (err) => {
+      setActionError(
+        err instanceof ApiClientError
+          ? err.message
+          : "Failed to import project archive."
+      );
     },
   });
 
@@ -258,6 +268,26 @@ function ProjectsDashboardContent({ user }: { user: UserRead }) {
     setCreateOpen(true);
   };
 
+  const handleArchiveFileSelected = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    importArchiveMutation.mutate(file);
+  };
+
+  const handleSelectSidebarSection = (sec: WorkspaceSection) => {
+    setActionError(null);
+    if (sec === "exports") {
+      router.push("/exports");
+      return;
+    }
+    if (sec === "settings") {
+      router.push("/settings");
+      return;
+    }
+    setActiveSection(sec);
+  };
+
   const hasActiveFilters =
     search.trim().length > 0 || mediaFilter !== "all" || statusFilter !== "all";
 
@@ -273,13 +303,19 @@ function ProjectsDashboardContent({ user }: { user: UserRead }) {
 
   return (
     <div className="flex min-h-screen bg-z-bg text-z-text-primary">
+      <input
+        ref={archiveInputRef}
+        type="file"
+        accept=".zip,.zepth.zip,application/zip"
+        onChange={handleArchiveFileSelected}
+        className="hidden"
+        aria-hidden="true"
+      />
+
       <WorkspaceSidebar
         user={user}
         activeSection={activeSection}
-        onSelectSection={(sec) => {
-          setActiveSection(sec);
-          setActionError(null);
-        }}
+        onSelectSection={handleSelectSidebarSection}
         onCreateClick={() => openCreateDialog("image")}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
@@ -332,9 +368,6 @@ function ProjectsDashboardContent({ user }: { user: UserRead }) {
             </div>
           ) : null}
 
-          {/* =============================================================== */}
-          {/* PROJECTS / RECENT / FAVOURITES VIEWS                            */}
-          {/* =============================================================== */}
           {isProjectView ? (
             <>
               {/* Welcome & Header */}
@@ -356,22 +389,42 @@ function ProjectsDashboardContent({ user }: { user: UserRead }) {
                   </h1>
                   <p className="text-sm text-z-text-secondary">
                     {activeSection === "projects"
-                      ? "Create and manage local grayscale and colorized depth workspaces."
+                      ? "Create, archive, and manage local grayscale and colorized depth workspaces."
                       : activeSection === "recent"
                         ? "Ordered by latest modifications across your image and video projects."
                         : "Pinned depth projects for immediate studio access."}
                   </p>
                 </div>
 
-                <Button
-                  variant="primary"
-                  size="default"
-                  onClick={() => openCreateDialog("image")}
-                  className="self-start sm:self-end"
-                >
-                  <Plus className="h-4 w-4" aria-hidden="true" />
-                  New Project
-                </Button>
+                <div className="flex flex-wrap items-center gap-2 self-start sm:self-end">
+                  <Button
+                    variant="secondary"
+                    size="default"
+                    disabled={importArchiveMutation.isPending}
+                    onClick={() => archiveInputRef.current?.click()}
+                  >
+                    {importArchiveMutation.isPending ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                        Importing Archive...
+                      </>
+                    ) : (
+                      <>
+                        <Archive className="h-4 w-4" aria-hidden="true" />
+                        Import Archive (.zepth)
+                      </>
+                    )}
+                  </Button>
+
+                  <Button
+                    variant="primary"
+                    size="default"
+                    onClick={() => openCreateDialog("image")}
+                  >
+                    <Plus className="h-4 w-4" aria-hidden="true" />
+                    New Project
+                  </Button>
+                </div>
               </section>
 
               {/* New Image Project & New Video Project Cards (Projects Overview) */}
@@ -391,7 +444,7 @@ function ProjectsDashboardContent({ user }: { user: UserRead }) {
                           New Image Project
                         </h2>
                         <p className="max-w-sm text-xs leading-relaxed text-z-text-secondary">
-                          Estimate high-precision 16-bit grayscale and colorized depth maps from still photography.
+                          Estimate high-precision 16-bit grayscale, colorized, and raw float32 depth maps from still photography.
                         </p>
                         <div className="pt-1 font-mono text-[10px] uppercase tracking-[0.1em] text-z-text-muted">
                           DA3-SMALL · DA3-BASE · DA3MONO-LARGE
@@ -418,7 +471,7 @@ function ProjectsDashboardContent({ user }: { user: UserRead }) {
                           New Video Project
                         </h2>
                         <p className="max-w-sm text-xs leading-relaxed text-z-text-secondary">
-                          Run chunked, temporally stabilized depth estimation across local video clips.
+                          Run chunked, temporally stabilized depth estimation across local video clips with H.264/WebM/PNG-ZIP export.
                         </p>
                         <div className="pt-1 font-mono text-[10px] uppercase tracking-[0.1em] text-z-text-muted">
                           SLIDING WINDOW · SCALE-SHIFT ALIGN · 6 GB SAFE
@@ -435,7 +488,7 @@ function ProjectsDashboardContent({ user }: { user: UserRead }) {
                 </section>
               ) : null}
 
-              {/* Recent Projects Quick Strip (Projects Overview when items exist) */}
+              {/* Recent Projects Quick Strip */}
               {activeSection === "projects" &&
               recentStripItems.length > 0 &&
               !hasActiveFilters ? (
@@ -480,7 +533,6 @@ function ProjectsDashboardContent({ user }: { user: UserRead }) {
               {/* Search, Filter, Sort & View Controls Toolbar */}
               <section aria-label="Project filters and controls" className="space-y-4">
                 <div className="flex flex-col gap-3 rounded-lg border border-z-border bg-z-surface p-3 lg:flex-row lg:items-center lg:justify-between">
-                  {/* Search Input */}
                   <div className="relative flex-1">
                     <Search
                       className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-z-text-muted"
@@ -496,7 +548,6 @@ function ProjectsDashboardContent({ user }: { user: UserRead }) {
                     />
                   </div>
 
-                  {/* Filters, Sort & View Toggle */}
                   <div className="flex flex-wrap items-center gap-2">
                     <select
                       aria-label="Filter by project media type"
@@ -548,7 +599,6 @@ function ProjectsDashboardContent({ user }: { user: UserRead }) {
                       </select>
                     ) : null}
 
-                    {/* Grid / List View Switch */}
                     <div
                       role="group"
                       aria-label="Project layout view"
@@ -586,7 +636,6 @@ function ProjectsDashboardContent({ user }: { user: UserRead }) {
                   </div>
                 </div>
 
-                {/* Loading State */}
                 {projectsQuery.isLoading ? (
                   <div
                     aria-busy="true"
@@ -607,7 +656,6 @@ function ProjectsDashboardContent({ user }: { user: UserRead }) {
                     ))}
                   </div>
                 ) : projectsQuery.isError ? (
-                  /* Error State */
                   <div
                     role="alert"
                     className="flex flex-col items-center justify-center gap-3 rounded-lg border border-z-error/40 bg-z-surface px-6 py-14 text-center"
@@ -634,7 +682,6 @@ function ProjectsDashboardContent({ user }: { user: UserRead }) {
                     </Button>
                   </div>
                 ) : projects.length === 0 ? (
-                  /* Empty State */
                   <div className="flex flex-col items-center justify-center gap-4 rounded-lg border border-dashed border-z-border bg-z-surface/50 px-6 py-16 text-center">
                     <div className="flex h-12 w-12 items-center justify-center rounded-lg border border-z-border bg-z-bg text-z-text-muted">
                       <FolderOpen className="h-5 w-5" aria-hidden="true" />
@@ -645,14 +692,14 @@ function ProjectsDashboardContent({ user }: { user: UserRead }) {
                           ? "No projects match your filters"
                           : activeSection === "favourites"
                             ? "No favourite projects yet"
-                            : "Create your first depth project"}
+                            : "Create or import your first depth project"}
                       </h2>
                       <p className="max-w-md text-xs leading-relaxed text-z-text-secondary">
                         {hasActiveFilters
                           ? "Try clearing your search term or status filter."
                           : activeSection === "favourites"
                             ? "Star any project from your workspace to pin it here."
-                            : "Start an image or video workspace to organize local depth estimation runs."}
+                            : "Start an image or video workspace, or import an existing .zepth.zip project archive."}
                       </p>
                     </div>
                     <div className="flex flex-wrap justify-center gap-2">
@@ -682,12 +729,19 @@ function ProjectsDashboardContent({ user }: { user: UserRead }) {
                             <Film className="h-3.5 w-3.5" aria-hidden="true" />
                             New Video Project
                           </Button>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => archiveInputRef.current?.click()}
+                          >
+                            <Archive className="h-3.5 w-3.5" aria-hidden="true" />
+                            Import .zepth.zip
+                          </Button>
                         </>
                       )}
                     </div>
                   </div>
                 ) : (
-                  /* Populated Grid or List */
                   <div
                     className={cn(
                       viewMode === "grid"
@@ -723,162 +777,8 @@ function ProjectsDashboardContent({ user }: { user: UserRead }) {
             </>
           ) : null}
 
-          {/* =============================================================== */}
-          {/* EXPORTS VIEW                                                    */}
-          {/* =============================================================== */}
-          {activeSection === "exports" ? (
-            <section className="space-y-6">
-              <div className="space-y-1.5 border-b border-z-border pb-6">
-                <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-z-accent">
-                  WORKSPACE / DELIVERABLES
-                </p>
-                <h1 className="font-display text-2xl font-semibold tracking-[-0.03em] text-z-text-primary sm:text-3xl">
-                  Exports
-                </h1>
-                <p className="text-sm text-z-text-secondary">
-                  Rendered 8-bit/16-bit PNGs, TIFFs, colorized MP4s, and frame sequence archives generated from your projects.
-                </p>
-              </div>
-
-              {exportsQuery.isLoading ? (
-                <div className="h-40 animate-pulse rounded-lg border border-z-border bg-z-surface" />
-              ) : (exportsQuery.data?.items.length ?? 0) === 0 ? (
-                <div className="flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-z-border bg-z-surface/50 px-6 py-16 text-center">
-                  <div className="flex h-12 w-12 items-center justify-center rounded-lg border border-z-border bg-z-bg text-z-text-muted">
-                    <Download className="h-5 w-5" aria-hidden="true" />
-                  </div>
-                  <h2 className="font-display text-lg font-medium text-z-text-primary">
-                    No exports recorded yet
-                  </h2>
-                  <p className="max-w-md text-xs leading-relaxed text-z-text-secondary">
-                    Completed depth map exports will appear here with direct download links once export rendering is triggered from the editor.
-                  </p>
-                </div>
-              ) : (
-                <div className="divide-y divide-z-border rounded-lg border border-z-border bg-z-surface">
-                  {exportsQuery.data?.items.map((exp) => (
-                    <div
-                      key={exp.id}
-                      className="flex items-center justify-between gap-4 px-5 py-4"
-                    >
-                      <div>
-                        <p className="font-display text-sm font-medium text-z-text-primary">
-                          {exp.filename}
-                        </p>
-                        <p className="font-mono text-[11px] uppercase text-z-text-muted">
-                          {exp.export_format} &bull; {exp.layout}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-3">
-                        <Badge variant="default">
-                          {Math.max(1, Math.round(exp.file_size_bytes / 1024))} KB
-                        </Badge>
-                        <Button variant="secondary" size="sm" asChild>
-                          <a
-                            href={getExportDownloadUrl(exp.id)}
-                            download={exp.filename}
-                          >
-                            <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                            Download
-                          </a>
-                        </Button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
-          ) : null}
-
-          {/* =============================================================== */}
-          {/* SETTINGS VIEW (Account, Active Session & Local CUDA Status)     */}
-          {/* =============================================================== */}
-          {activeSection === "settings" ? (
-            <section className="space-y-6">
-              <div className="space-y-1.5 border-b border-z-border pb-6">
-                <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-z-accent">
-                  WORKSPACE / LOCAL CONFIGURATION
-                </p>
-                <h1 className="font-display text-2xl font-semibold tracking-[-0.03em] text-z-text-primary sm:text-3xl">
-                  Settings
-                </h1>
-                <p className="text-sm text-z-text-secondary">
-                  Local studio identity, server-managed session controls, and GPU runtime verification.
-                </p>
-              </div>
-
-              <div className="grid gap-6 lg:grid-cols-2">
-                <div className="space-y-4 rounded-lg border border-z-border bg-z-surface p-6">
-                  <div className="flex items-center gap-2 font-mono text-[11px] uppercase tracking-[0.12em] text-z-accent">
-                    <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-                    Account &amp; Session
-                  </div>
-                  <dl className="space-y-3 text-sm">
-                    <div className="flex justify-between border-b border-z-border pb-2.5">
-                      <dt className="text-z-text-secondary">Display Name</dt>
-                      <dd className="font-medium text-z-text-primary">
-                        {user.display_name}
-                      </dd>
-                    </div>
-                    <div className="flex justify-between border-b border-z-border pb-2.5">
-                      <dt className="text-z-text-secondary">Email</dt>
-                      <dd className="font-mono text-xs text-z-text-primary">
-                        {user.email}
-                      </dd>
-                    </div>
-                    <div className="flex justify-between pb-1">
-                      <dt className="text-z-text-secondary">Session Mode</dt>
-                      <dd className="font-mono text-xs text-z-accent">
-                        HttpOnly Cookie · Argon2id · CSRF Protected
-                      </dd>
-                    </div>
-                  </dl>
-                  <div className="pt-2">
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      disabled={logoutMutation.isPending}
-                      onClick={() => logoutMutation.mutate()}
-                    >
-                      <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-                      Sign Out of This Session
-                    </Button>
-                  </div>
-                </div>
-
-                <div className="space-y-4 rounded-lg border border-z-border bg-z-surface p-6">
-                  <div className="flex items-center gap-2 font-mono text-[11px] uppercase tracking-[0.12em] text-z-accent">
-                    <Cpu className="h-4 w-4" aria-hidden="true" />
-                    Local CUDA Runtime
-                  </div>
-                  <dl className="space-y-3 text-sm">
-                    <div className="flex justify-between border-b border-z-border pb-2.5">
-                      <dt className="text-z-text-secondary">Accelerator</dt>
-                      <dd className="font-mono text-xs text-z-text-primary">
-                        {healthQuery.data?.runtime.gpu_name ?? "Detecting..."}
-                      </dd>
-                    </div>
-                    <div className="flex justify-between border-b border-z-border pb-2.5">
-                      <dt className="text-z-text-secondary">Dedicated VRAM</dt>
-                      <dd className="font-mono text-xs text-z-text-primary tabular-nums">
-                        {healthQuery.data?.runtime.vram_total_mb
-                          ? `${healthQuery.data.runtime.vram_total_mb} MiB`
-                          : "—"}
-                      </dd>
-                    </div>
-                    <div className="flex justify-between pb-1">
-                      <dt className="text-z-text-secondary">Depth Anything 3</dt>
-                      <dd className="font-mono text-xs text-z-accent">
-                        {healthQuery.data?.runtime.da3_package_available
-                          ? "Installed (CUDA Ready)"
-                          : "Checking..."}
-                      </dd>
-                    </div>
-                  </dl>
-                </div>
-              </div>
-            </section>
-          ) : null}
+          {activeSection === "exports" ? <ExportsView /> : null}
+          {activeSection === "settings" ? <SettingsView user={user} /> : null}
         </main>
       </div>
 
@@ -934,7 +834,17 @@ function ProjectsDashboardContent({ user }: { user: UserRead }) {
 export default function ProjectsPage() {
   return (
     <WorkspaceGuard>
-      {(user) => <ProjectsDashboardContent user={user} />}
+      {(user) => (
+        <Suspense
+          fallback={
+            <div className="flex min-h-screen items-center justify-center bg-z-bg font-mono text-xs uppercase text-z-text-muted">
+              Loading Workspace...
+            </div>
+          }
+        >
+          <ProjectsDashboardContent user={user} />
+        </Suspense>
+      )}
     </WorkspaceGuard>
   );
 }

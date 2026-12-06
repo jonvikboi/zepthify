@@ -30,6 +30,8 @@ export type DepthColormap =
 
 export type VideoFpsMode = "original" | "24" | "15" | "12";
 export type VideoStabilizationMode = "stabilized" | "raw";
+export type VideoQualityPreset = "high" | "balanced" | "compact";
+export type DepthConvention = "near_white" | "far_white" | "raw_distance_z";
 
 export interface DepthAdjustments {
   colormap: DepthColormap;
@@ -96,6 +98,7 @@ export interface EditorSettingsRead {
   stabilization_mode: VideoStabilizationMode;
   trim_start: number;
   trim_end: number;
+  active_depth_result_id?: string | null;
   presets: SavedPreset[];
   updated_at: string;
 }
@@ -119,6 +122,7 @@ export interface EditorSettingsUpdateInput {
   stabilization_mode?: VideoStabilizationMode;
   trim_start?: number;
   trim_end?: number;
+  active_depth_result_id?: string | null;
   presets?: SavedPreset[];
 }
 
@@ -189,6 +193,7 @@ export interface ProcessingJobRead {
   total_frames?: number;
   cache_hit?: boolean;
   result_depth_id?: string | null;
+  result_export_id?: string | null;
   error_code: string | null;
   error_message: string | null;
   suggested_retry?: SuggestedRetry | null;
@@ -214,7 +219,14 @@ export interface StartDepthJobInput {
   force_recompute?: boolean;
 }
 
-export type ImageExportFormat = "png_16bit" | "png_8bit" | "tiff_16bit";
+export type ImageExportFormat =
+  | "png_gray8"
+  | "png_16bit"
+  | "png_color"
+  | "png_8bit"
+  | "tiff_16bit"
+  | "jpeg"
+  | "npy_float32";
 export type VideoExportFormat = "mp4_h264" | "webm_vp9" | "png_sequence_zip";
 export type AllExportFormat = ImageExportFormat | VideoExportFormat;
 export type ExportLayout = "depth_only" | "side_by_side";
@@ -226,7 +238,32 @@ export interface CreateProjectExportInput {
   output_mode?: VideoStabilizationMode;
   temporal_smoothing?: number;
   preserve_audio?: boolean;
+  jpeg_quality?: number;
+  quality_preset?: VideoQualityPreset;
+  crf?: number | null;
+  target_width?: number | null;
+  target_height?: number | null;
+  target_fps?: number | null;
+  trim_start?: number | null;
+  trim_end?: number | null;
+  output_filename?: string | null;
+  include_metadata_json?: boolean;
   adjustments?: DepthAdjustments;
+}
+
+export interface ExportEstimateResponse {
+  media_type: ProjectMediaType;
+  export_format: string;
+  width: number;
+  height: number;
+  fps: number | null;
+  frame_count: number;
+  duration_seconds: number | null;
+  estimated_min_bytes: number;
+  estimated_max_bytes: number;
+  depth_representation: string;
+  is_metric_distance: boolean;
+  scientific_notice: string;
 }
 
 export interface GpuMemoryTelemetryRead {
@@ -315,14 +352,92 @@ export interface ProjectUpdateInput {
 export interface ExportRecordRead {
   id: string;
   project_id: string;
+  project_name?: string | null;
+  depth_result_id?: string | null;
   export_format: string;
   layout: string;
+  mime_type?: string;
   filename: string;
   file_size_bytes: number;
+  width?: number | null;
+  height?: number | null;
+  duration_seconds?: number | null;
+  frame_count?: number | null;
+  has_thumbnail?: boolean;
+  has_metadata?: boolean;
   created_at: string;
 }
 
 export interface ExportListResponse {
   items: ExportRecordRead[];
   total: number;
+}
+
+export interface UserPreferencesRead {
+  default_image_model_id: string;
+  default_video_model_id: string;
+  default_process_res: number;
+  preferred_device: "cuda" | "cpu";
+  default_colormap: DepthColormap | string;
+  default_image_export_format: ImageExportFormat | string;
+  default_video_export_format: VideoExportFormat | string;
+  default_jpeg_quality: number;
+  default_video_quality: VideoQualityPreset;
+  default_include_metadata: boolean;
+  default_preserve_audio: boolean;
+  saved_presets: SavedPreset[];
+  updated_at: string;
+}
+
+export interface UserPreferencesUpdateInput {
+  default_image_model_id?: string;
+  default_video_model_id?: string;
+  default_process_res?: number;
+  preferred_device?: "cuda" | "cpu";
+  default_colormap?: DepthColormap | string;
+  default_image_export_format?: ImageExportFormat | string;
+  default_video_export_format?: VideoExportFormat | string;
+  default_jpeg_quality?: number;
+  default_video_quality?: VideoQualityPreset;
+  default_include_metadata?: boolean;
+  default_preserve_audio?: boolean;
+  saved_presets?: SavedPreset[];
+}
+
+export interface StorageCategoryUsage {
+  bytes: number;
+  item_count: number;
+}
+
+export interface StorageUsageResponse {
+  uploads: StorageCategoryUsage;
+  thumbnails: StorageCategoryUsage;
+  depth_cache: StorageCategoryUsage;
+  exports: StorageCategoryUsage;
+  total_user_bytes: number;
+  project_count: number;
+  disk_free_bytes: number | null;
+  disk_total_bytes: number | null;
+}
+
+export interface ClearUserCacheInput {
+  target: "depth_cache" | "exports" | "all_cache";
+  confirm: boolean;
+}
+
+export interface ClearUserCacheResponse {
+  target: string;
+  cleared_depth_results: number;
+  cleared_exports: number;
+  reclaimed_bytes: number;
+}
+
+export interface UpdateAccountInput {
+  display_name?: string;
+  current_password?: string;
+  new_password?: string;
+}
+
+export interface RevokeSessionsResponse {
+  revoked_count: number;
 }

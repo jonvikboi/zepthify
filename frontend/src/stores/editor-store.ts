@@ -24,6 +24,8 @@ export interface AiInferenceConfig {
 interface EditorSnapshot {
   adjustments: DepthAdjustments;
   aiConfig: AiInferenceConfig;
+  trimStart: number;
+  trimEnd: number;
 }
 
 export const DEFAULT_ADJUSTMENTS: DepthAdjustments = {
@@ -47,6 +49,79 @@ export const DEFAULT_AI_CONFIG: AiInferenceConfig = {
   stabilization_mode: "stabilized",
   temporal_smoothing: 0.25,
 };
+
+export const STUDIO_BUILTIN_PRESETS: readonly SavedPreset[] = [
+  {
+    id: "builtin_optical_linear",
+    name: "Optical Neutral (16-Bit Ready)",
+    colormap: "grayscale",
+    invert: false,
+    near_clip: 0.0,
+    far_clip: 1.0,
+    gamma: 1.0,
+    contrast: 1.0,
+    brightness: 0.0,
+    percentile_norm: true,
+    gaussian_smoothing: 0.0,
+    edge_refinement: 0.0,
+  },
+  {
+    id: "builtin_matte_isolation",
+    name: "Foreground Matte Isolation",
+    colormap: "grayscale",
+    invert: false,
+    near_clip: 0.18,
+    far_clip: 0.86,
+    gamma: 0.85,
+    contrast: 1.35,
+    brightness: 0.02,
+    percentile_norm: true,
+    gaussian_smoothing: 0.0,
+    edge_refinement: 0.35,
+  },
+  {
+    id: "builtin_inferno_scientific",
+    name: "Inferno Scientific",
+    colormap: "inferno",
+    invert: false,
+    near_clip: 0.0,
+    far_clip: 1.0,
+    gamma: 0.95,
+    contrast: 1.12,
+    brightness: 0.0,
+    percentile_norm: true,
+    gaussian_smoothing: 0.0,
+    edge_refinement: 0.2,
+  },
+  {
+    id: "builtin_turbo_topographic",
+    name: "Turbo Topographic",
+    colormap: "turbo",
+    invert: false,
+    near_clip: 0.02,
+    far_clip: 0.98,
+    gamma: 1.0,
+    contrast: 1.08,
+    brightness: 0.0,
+    percentile_norm: true,
+    gaussian_smoothing: 0.5,
+    edge_refinement: 0.25,
+  },
+  {
+    id: "builtin_far_mist",
+    name: "Atmospheric Z-Mist (Far Bright)",
+    colormap: "grayscale",
+    invert: true,
+    near_clip: 0.05,
+    far_clip: 0.95,
+    gamma: 1.25,
+    contrast: 1.05,
+    brightness: 0.0,
+    percentile_norm: true,
+    gaussian_smoothing: 1.0,
+    edge_refinement: 0.15,
+  },
+] as const;
 
 const MAX_HISTORY = 60;
 
@@ -90,7 +165,7 @@ interface EditorStoreState {
     projectId: string,
     mediaType: ProjectMediaType,
     settings: EditorSettingsRead | null,
-    latestDepthId: string | null
+    availableDepthIds: string[]
   ) => void;
   updateAdjustment: <K extends keyof DepthAdjustments>(
     key: K,
@@ -105,7 +180,7 @@ interface EditorStoreState {
   redo: () => void;
 
   // Presets
-  saveCurrentAsPreset: (name: string) => void;
+  saveCurrentAsPreset: (name: string) => SavedPreset | null;
   applyPreset: (preset: SavedPreset) => void;
   deletePreset: (presetId: string) => void;
 
@@ -123,7 +198,7 @@ interface EditorStoreState {
   actualSize: () => void;
   setSplitPosition: (pct: number) => void;
   toggleCheckerboard: () => void;
-  setActiveDepthResultId: (id: string | null) => void;
+  setActiveDepthResultId: (id: string | null, markDirty?: boolean) => void;
   setUseDevFixtureDepth: (enabled: boolean) => void;
 
   // Video actions
@@ -145,6 +220,8 @@ function pushHistory(state: EditorStoreState): EditorSnapshot[] {
   const snapshot: EditorSnapshot = {
     adjustments: { ...state.adjustments },
     aiConfig: { ...state.aiConfig },
+    trimStart: state.trimStart,
+    trimEnd: state.trimEnd,
   };
   const next = [...state.past, snapshot];
   return next.length > MAX_HISTORY ? next.slice(next.length - MAX_HISTORY) : next;
@@ -174,7 +251,7 @@ function normalizeFpsMode(raw: string | undefined): VideoFpsMode {
   return "original";
 }
 
-export const useEditorStore = create<EditorStoreState>((set) => ({
+export const useEditorStore = create<EditorStoreState>((set, get) => ({
   projectId: null,
   adjustments: { ...DEFAULT_ADJUSTMENTS },
   aiConfig: { ...DEFAULT_AI_CONFIG },
@@ -206,11 +283,25 @@ export const useEditorStore = create<EditorStoreState>((set) => ({
   trimEnd: 0,
   timelineZoom: 1,
 
-  hydrateFromServer: (projectId, mediaType, settings, latestDepthId) =>
+  hydrateFromServer: (projectId, mediaType, settings, availableDepthIds) =>
     set((state) => {
+      const latestDepthId =
+        availableDepthIds.length > 0
+          ? availableDepthIds[availableDepthIds.length - 1]
+          : null;
+      const persistedDepthId =
+        settings?.active_depth_result_id &&
+        availableDepthIds.includes(settings.active_depth_result_id)
+          ? settings.active_depth_result_id
+          : latestDepthId;
+
       if (state.projectId === projectId && state.isDirty) {
         return {
-          activeDepthResultId: state.activeDepthResultId ?? latestDepthId,
+          activeDepthResultId:
+            state.activeDepthResultId &&
+            availableDepthIds.includes(state.activeDepthResultId)
+              ? state.activeDepthResultId
+              : persistedDepthId,
         };
       }
 
@@ -262,8 +353,8 @@ export const useEditorStore = create<EditorStoreState>((set) => ({
         future: [],
         isDirty: false,
         saveStatus: "saved",
-        activeDepthResultId: latestDepthId,
-        viewMode: latestDepthId ? "split" : "original",
+        activeDepthResultId: persistedDepthId,
+        viewMode: persistedDepthId ? "split" : "original",
         useDevFixtureDepth: false,
         zoom: 1,
         panX: 0,
@@ -324,12 +415,16 @@ export const useEditorStore = create<EditorStoreState>((set) => ({
       const current: EditorSnapshot = {
         adjustments: { ...state.adjustments },
         aiConfig: { ...state.aiConfig },
+        trimStart: state.trimStart,
+        trimEnd: state.trimEnd,
       };
       return {
         past: state.past.slice(0, -1),
         future: [current, ...state.future].slice(0, MAX_HISTORY),
         adjustments: previous.adjustments,
         aiConfig: previous.aiConfig,
+        trimStart: previous.trimStart,
+        trimEnd: previous.trimEnd,
         isDirty: true,
         saveStatus: "unsaved",
       };
@@ -342,32 +437,37 @@ export const useEditorStore = create<EditorStoreState>((set) => ({
       const current: EditorSnapshot = {
         adjustments: { ...state.adjustments },
         aiConfig: { ...state.aiConfig },
+        trimStart: state.trimStart,
+        trimEnd: state.trimEnd,
       };
       return {
         past: [...state.past, current].slice(-MAX_HISTORY),
         future: state.future.slice(1),
         adjustments: next.adjustments,
         aiConfig: next.aiConfig,
+        trimStart: next.trimStart,
+        trimEnd: next.trimEnd,
         isDirty: true,
         saveStatus: "unsaved",
       };
     }),
 
-  saveCurrentAsPreset: (name) =>
-    set((state) => {
-      const cleaned = name.trim();
-      if (!cleaned) return state;
-      const preset: SavedPreset = {
-        id: `preset_${Date.now()}`,
-        name: cleaned,
-        ...state.adjustments,
-      };
-      return {
-        presets: [...state.presets, preset],
-        isDirty: true,
-        saveStatus: "unsaved",
-      };
-    }),
+  saveCurrentAsPreset: (name) => {
+    const cleaned = name.trim();
+    if (!cleaned) return null;
+    const state = get();
+    const preset: SavedPreset = {
+      id: `preset_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      name: cleaned,
+      ...state.adjustments,
+    };
+    set({
+      presets: [...state.presets, preset],
+      isDirty: true,
+      saveStatus: "unsaved",
+    });
+    return preset;
+  },
 
   applyPreset: (preset) =>
     set((state) => ({
@@ -416,7 +516,12 @@ export const useEditorStore = create<EditorStoreState>((set) => ({
   actualSize: () => set({ zoom: 1, panX: 0, panY: 0 }),
   setSplitPosition: (pct) => set({ splitPosition: Math.max(4, Math.min(96, pct)) }),
   toggleCheckerboard: () => set((state) => ({ checkerboard: !state.checkerboard })),
-  setActiveDepthResultId: (activeDepthResultId) => set({ activeDepthResultId }),
+  setActiveDepthResultId: (activeDepthResultId, markDirty = false) =>
+    set((state) => ({
+      activeDepthResultId,
+      isDirty: markDirty ? true : state.isDirty,
+      saveStatus: markDirty ? "unsaved" : state.saveStatus,
+    })),
   setUseDevFixtureDepth: (useDevFixtureDepth) =>
     set((state) => ({
       useDevFixtureDepth,
@@ -454,9 +559,14 @@ export const useEditorStore = create<EditorStoreState>((set) => ({
       const maxDur = state.duration > 0 ? state.duration : Math.max(trimEnd, 0.1);
       const clampedStart = Math.max(0, Math.min(trimStart, maxDur - 0.08));
       const clampedEnd = Math.min(maxDur, Math.max(trimEnd, clampedStart + 0.08));
+      const nextStart = Number(clampedStart.toFixed(3));
+      const nextEnd = Number(clampedEnd.toFixed(3));
+      if (state.trimStart === nextStart && state.trimEnd === nextEnd) return state;
       return {
-        trimStart: Number(clampedStart.toFixed(3)),
-        trimEnd: Number(clampedEnd.toFixed(3)),
+        past: markDirty ? pushHistory(state) : state.past,
+        future: markDirty ? [] : state.future,
+        trimStart: nextStart,
+        trimEnd: nextEnd,
         isDirty: markDirty ? true : state.isDirty,
         saveStatus: markDirty ? "unsaved" : state.saveStatus,
       };
